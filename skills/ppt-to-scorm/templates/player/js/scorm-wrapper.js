@@ -172,13 +172,20 @@ var SCORM = (function () {
     return { entry: get(EL.entry), location: get(EL.location), suspend: get(EL.suspend) };
   }
 
+  function maxSuspend() {
+    return VERSION === "1.2" ? 4096 : 64000;
+  }
+
+  // Never writes a cut-off string: a truncated JSON value cannot be parsed on
+  // resume, which would silently restart the learner at slide 1. If it is too
+  // long, the previous suspend_data is kept and only the location is updated.
   function saveState(location, suspendJson) {
-    var max = VERSION === "1.2" ? 4096 : 64000;
-    if (suspendJson.length > max) {
-      log("suspend_data too long (" + suspendJson.length + " > " + max + ") — truncating");
-      suspendJson = suspendJson.substring(0, max);
-    }
+    var max = maxSuspend();
     set(EL.location, location);
+    if (suspendJson.length > max) {
+      log("suspend_data too long (" + suspendJson.length + " > " + max + ") — not saved");
+      return;
+    }
     set(EL.suspend, suspendJson);
   }
 
@@ -221,6 +228,7 @@ var SCORM = (function () {
     reportQuiz: reportQuiz,
     readState: readState,
     saveState: saveState,
+    maxSuspend: maxSuspend,
     finish: finish
   };
 })();

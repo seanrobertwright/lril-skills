@@ -70,6 +70,8 @@ interactions with a score.
 
 - **Completion rule:** `quiz` (pass drives completion) or `slides` (default
   90% of slides viewed). **Never 100%** — that avoids Workday's completion bug.
+  The slide count is rounded up but never covers every slide on a deck of 2+
+  slides, so 90% of a 9-slide deck means 8 slides.
 - **Navigation:** `free` (jump anywhere) or `locked`/sequential (must finish
   the current slide's media before advancing — typical for compliance courses).
   Enforced in the player, not via manifest sequencing.
@@ -108,7 +110,11 @@ These rules are baked into the generated player and manifest (see
 - **No popups or new windows** anywhere (breaks Workday's API discovery).
 - Interaction IDs prefixed with the course identifier + attempt number (reused
   IDs corrupt Workday quiz reports).
-- Package-size guardrails: warns over 500 MB, errors over Workday's 4 GB cap.
+- Package-size guardrails: warns over 500 MB; over Workday's 4 GB cap the
+  build fails and deletes the zip.
+- `suspend_data` is never cut off mid-value: if the saved state is over the
+  LMS limit, stored quiz answers are dropped first, and if it still does not
+  fit the previous save is kept, so resume never restarts from slide 1.
 
 ---
 

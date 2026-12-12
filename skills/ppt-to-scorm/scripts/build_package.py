@@ -77,7 +77,12 @@ def build(coursedir, skill_root, theme):
         for rel in _walk_files(staging):
             zf.write(os.path.join(staging, rel), rel)
 
-    _report(course, staging, zip_path)
+    size_mb = _report(course, staging, zip_path)
+    if size_mb > MAX_MB:
+        os.unlink(zip_path)
+        sys.exit(f"Build failed: {size_mb:.1f} MB exceeds Workday's {MAX_MB} MB "
+                 "SCORM limit. The zip was deleted; the staged package was kept "
+                 "for inspection.")
     return zip_path
 
 
@@ -200,6 +205,7 @@ def _report(course, staging, zip_path):
         print(f"  WARNING: over {WARN_MB} MB — slow for remote learners; consider "
               "lowering video quality or PNG width.")
     print(f"  Staged at     : {staging}  (preview with: python scripts/preview.py \"{staging}\")")
+    return size_mb
 
 
 def main():
