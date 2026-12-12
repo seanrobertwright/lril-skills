@@ -1,0 +1,123 @@
+/* Structural styles for the SCORM course player.
+   Brand colors/fonts come from css/theme.css custom properties. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body, #app { height: 100%; }
+body {
+  font-family: var(--brand-font, Arial, sans-serif);
+  background: var(--brand-bg, #F5F7FA);
+  color: var(--brand-dark, #1F2933);
+  overflow: hidden;
+}
+#app { display: flex; flex-direction: column; }
+.hidden { display: none !important; }
+
+/* ---- Header ---- */
+#topbar {
+  display: flex; align-items: center; gap: 16px;
+  background: #fff; border-bottom: 3px solid var(--brand-primary, #2F5D8A);
+  padding: 10px 18px; flex: 0 0 auto;
+}
+#brand-logo { height: 28px; width: auto; }
+#course-title { font-size: 17px; font-weight: bold; color: var(--brand-dark); flex: 1 1 auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#btn-exit {
+  background: #fff; color: var(--brand-dark); border: 1px solid var(--brand-light, #D9DEE3);
+  padding: 7px 14px; border-radius: 4px; cursor: pointer; font-size: 13px;
+}
+#btn-exit:hover { border-color: var(--brand-mid); }
+
+/* ---- Layout ---- */
+#main { display: flex; flex: 1 1 auto; min-height: 0; }
+
+#sidebar {
+  width: 240px; flex: 0 0 auto; background: #fff;
+  border-right: 1px solid var(--brand-light); overflow-y: auto;
+}
+#sidebar-head {
+  font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;
+  color: var(--brand-mid); padding: 14px 16px 6px;
+}
+#toc { list-style: none; }
+#toc li {
+  padding: 9px 16px; font-size: 13px; cursor: pointer; display: flex; gap: 8px; align-items: baseline;
+  border-left: 3px solid transparent; color: var(--brand-dark);
+}
+#toc li .tick { color: var(--brand-mid); font-size: 11px; width: 14px; flex: 0 0 auto; }
+#toc li.visited .tick { color: var(--ok-green, #2F855A); }
+#toc li.current { border-left-color: var(--brand-primary); background: var(--brand-bg); font-weight: bold; }
+#toc li.locked { color: var(--brand-light); cursor: not-allowed; }
+#toc li:not(.locked):hover { background: var(--brand-bg); }
+
+#stage-wrap { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+#stage {
+  flex: 1 1 auto; display: flex; align-items: center; justify-content: center;
+  background: #1e1e1e; min-height: 0; position: relative;
+}
+#stage img, #stage video { max-width: 100%; max-height: 100%; display: block; }
+
+#banner {
+  flex: 0 0 auto; text-align: center; padding: 8px; font-size: 13px; font-weight: bold;
+  background: var(--ok-green, #2F855A); color: #fff;
+}
+
+/* ---- Controls ---- */
+#controls {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 14px;
+  background: #fff; border-top: 1px solid var(--brand-light); padding: 10px 18px;
+}
+#controls button {
+  background: var(--brand-primary); color: #fff; border: none; border-radius: 4px;
+  padding: 9px 18px; font-size: 14px; cursor: pointer;
+}
+#controls button:disabled { background: var(--brand-light); cursor: not-allowed; }
+#controls button:not(:disabled):hover { filter: brightness(0.92); }
+#btn-replay { background: #fff !important; color: var(--brand-dark) !important;
+  border: 1px solid var(--brand-light) !important; }
+#progress { flex: 1 1 auto; height: 8px; background: var(--brand-light); border-radius: 4px; overflow: hidden; }
+#progress-fill { height: 100%; width: 0; background: var(--brand-primary); transition: width .3s; }
+#counter { font-size: 12px; color: var(--brand-mid); min-width: 70px; text-align: center; }
+
+/* ---- Quiz ---- */
+.quiz-pane { background: #fff; max-width: 760px; width: 92%; max-height: 92%; overflow-y: auto;
+  border-radius: 6px; padding: 34px 40px; }
+.quiz-kicker { font-size: 11px; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;
+  color: var(--brand-mid); margin-bottom: 4px; }
+.quiz-rule { width: 42px; height: 5px; background: var(--brand-primary); margin: 10px 0 18px; }
+.quiz-pane h2 { font-size: 20px; color: var(--brand-dark); }
+.quiz-qtext { font-size: 16px; margin: 14px 0 18px; line-height: 1.45; }
+.quiz-opt { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px; margin-bottom: 8px;
+  border: 1px solid var(--brand-light); border-radius: 5px; cursor: pointer; font-size: 14px; }
+.quiz-opt:hover { border-color: var(--brand-mid); }
+.quiz-opt.sel { border-color: var(--brand-primary); background: var(--brand-primary-tint, #EAF1F8); }
+.quiz-opt input { margin-top: 2px; }
+.quiz-nav { display: flex; gap: 12px; margin-top: 22px; align-items: center; }
+.quiz-nav .spacer { flex: 1; }
+.quiz-nav button { background: var(--brand-primary); color: #fff; border: none; border-radius: 4px;
+  padding: 10px 22px; font-size: 14px; cursor: pointer; }
+.quiz-nav button.secondary { background: #fff; color: var(--brand-dark); border: 1px solid var(--brand-light); }
+.quiz-nav button:disabled { background: var(--brand-light); cursor: not-allowed; }
+.quiz-progress { font-size: 12px; color: var(--brand-mid); }
+.quiz-result-score { font-size: 42px; font-weight: bold; margin: 12px 0 2px; }
+.quiz-result-score.pass { color: var(--ok-green, #2F855A); }
+.quiz-result-score.fail { color: var(--brand-primary); }
+.quiz-result-label { font-size: 14px; color: var(--brand-mid); margin-bottom: 18px; }
+.quiz-review { list-style: none; margin: 14px 0; }
+.quiz-review li { padding: 8px 0; border-bottom: 1px solid var(--brand-bg); font-size: 13px;
+  display: flex; gap: 10px; }
+.quiz-review .mark { font-weight: bold; width: 18px; flex: 0 0 auto; }
+.quiz-review .mark.ok { color: var(--ok-green, #2F855A); }
+.quiz-review .mark.no { color: var(--brand-primary); }
+
+/* ---- Exit overlay ---- */
+#exit-overlay { position: fixed; inset: 0; background: rgba(34,34,34,.85);
+  display: flex; align-items: center; justify-content: center; z-index: 50; }
+#exit-card { background: #fff; border-top: 4px solid var(--brand-primary); border-radius: 6px;
+  padding: 36px 48px; text-align: center; font-size: 15px; line-height: 1.7; }
+#exit-msg { font-weight: bold; }
+
+/* ---- Responsive ---- */
+@media (max-width: 720px) {
+  #sidebar { display: none; }
+  #course-title { font-size: 14px; }
+}

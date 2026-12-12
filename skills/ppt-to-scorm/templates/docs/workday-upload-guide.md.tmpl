@@ -1,0 +1,31 @@
+# Workday Upload Guide — {course_title}
+
+Package: `{zip_name}` (SCORM {scorm_version}, {size_mb} MB)
+Built: {build_date}
+
+## Upload steps
+1. In Workday, search for **Create Course** (digital course).
+2. Add a **Lesson** of type **Media**, choose **Packaged Content**, and upload
+   `{zip_name}`. Workday plays the zip as-is (no repackaging).
+3. Lesson/course settings:
+   - Completion: driven by the package itself — {completion_description}.
+     Do **not** additionally configure a Workday-side "minimum passing score"
+     unless L&D policy requires it; the package already reports
+     {status_description}.
+   - Do not enable any Workday option that launches content in a new window.
+4. Save as **Inactive** until testing passes.
+
+## After upload — verify (in the TEST/sandbox tenant if available)
+- [ ] Course launches and the first slide renders with audio.
+- [ ] Close mid-course, relaunch → resumes at the same slide.
+- [ ] Complete the course{quiz_verify_line}
+- [ ] Workday transcript shows **Completed**{grade_line} — check again the
+      *next business day* (Workday's overnight batch re-reads results).
+- [ ] Test once on the Workday mobile app if learners use it.
+
+## Known Workday behaviors (expected, not bugs)
+- Completion/grade may take up to one overnight batch cycle to finalize.
+- Content completed on the mobile app may not be relaunchable on mobile.
+- If a learner fails and re-enrolls, verify the new passing attempt records
+  correctly (historic Workday retake bug — the package mitigates it, but
+  confirm on first course launch).

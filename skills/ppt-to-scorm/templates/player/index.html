@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Course</title>
+<link rel="stylesheet" href="css/theme.css">
+<link rel="stylesheet" href="css/player.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <img id="brand-logo" src="assets/brand/logo.svg" alt="">
+    <h1 id="course-title"></h1>
+    <button id="btn-exit" type="button">Save &amp; Exit</button>
+  </header>
+  <div id="main">
+    <nav id="sidebar">
+      <div id="sidebar-head">Contents</div>
+      <ol id="toc"></ol>
+    </nav>
+    <div id="stage-wrap">
+      <div id="stage"></div>
+      <div id="banner" class="hidden"></div>
+      <div id="controls">
+        <button id="btn-prev" type="button" title="Previous slide">&#9664; Back</button>
+        <div id="progress" title="Course progress"><div id="progress-fill"></div></div>
+        <span id="counter"></span>
+        <button id="btn-replay" type="button" title="Replay narration">&#8634;</button>
+        <button id="btn-next" type="button" title="Next slide">Next &#9654;</button>
+      </div>
+    </div>
+  </div>
+  <div id="exit-overlay" class="hidden">
+    <div id="exit-card">
+      <p id="exit-msg">Your progress has been saved.</p>
+      <p>You may now close this window.</p>
+    </div>
+  </div>
+</div>
+<script src="data/course.js"></script>
+<script src="js/scorm-wrapper.js"></script>
+<script src="js/quiz.js"></script>
+<script src="js/player.js"></script>
+</body>
+</html>

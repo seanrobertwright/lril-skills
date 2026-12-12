@@ -1,0 +1,13 @@
+/* Default neutral theme. Copied into each package as css/theme.css.
+   To re-brand, copy this folder to themes/<your-name>/, change the values,
+   swap logo.svg for your own logo, and build with --theme <your-name>. */
+:root {
+  --brand-primary: #2F5D8A;       /* accent: buttons, progress, highlights */
+  --brand-primary-tint: #EAF1F8;  /* light accent: selected quiz option */
+  --brand-dark:    #1F2933;       /* primary text */
+  --brand-mid:     #616E7C;       /* secondary text */
+  --brand-light:   #D9DEE3;       /* borders, disabled */
+  --brand-bg:      #F5F7FA;       /* page background */
+  --ok-green:      #2F855A;       /* pass / visited status */
+  --brand-font: Arial, Helvetica, sans-serif;
+}

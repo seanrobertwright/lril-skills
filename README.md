@@ -33,7 +33,7 @@ That's it. An interactive installer walks you through selecting skills and choos
 
 ## Skills at a glance
 
-**40 skills** — 13 authored here, 27 mirrored from other authors.
+**41 skills** — 14 authored here, 27 mirrored from other authors.
 
 | | |
 |---|---|
@@ -41,6 +41,7 @@ That's it. An interactive installer walks you through selecting skills and choos
 | **Planning & design** | [`intent-engine`](#intent-engine--structured-intent-planning) · [`how-its-made`](#how-its-made--how-a-repo-was-built) · `codebase-design` · `domain-modeling` · `grilling` · `prototype` · `to-prd` · `to-issues` |
 | **Workflow** | [`lril`](#lril--second-brain-workflow-commands) · [`ask-sean`](#ask-sean--which-skill-and-whats-next) · [`help-me`](#help-me--a-follow-along-checklist-for-a-task-you-do-not-understand) · `implement` · `triage` · `handoff` · `resolving-merge-conflicts` |
 | **Environment** | [`port-authhority`](#port-authhority--docker-port-conflict-manager) · [`context-diet`](#context-diet--shrink-what-loads-every-session) · `setup-pre-commit` · `git-guardrails-claude-code` |
+| **Training** | [`ppt-to-scorm`](#ppt-to-scorm--powerpoint-to-scorm-course) |
 | **Communication** | [`excalidraw-diagram`](#excalidraw-diagram--visual-diagramming) · `edit-article` · `teach` · `obsidian-vault` · `reladraw` · `logo-design` |
 
 ---
@@ -236,6 +237,22 @@ You do not have to finish in one sitting. Press **Save my progress**, close the 
 Each checklist is a single page kept in a `.help-me` folder in your home directory, outside your project. Nothing is installed and nothing is left running. Your ticks live in your web browser, so they come back in the same browser on the same computer.
 
 **Use it when:** you have been given steps you cannot follow, or you want to be walked through an issue one small action at a time.
+
+### `ppt-to-scorm` — PowerPoint to SCORM course
+
+Turns a PowerPoint deck (`.pptx`) into a SCORM package you can upload to an LMS. It is tuned for Workday Learning but produces standard SCORM 1.2 or 2004 4th Edition zips.
+
+```text
+Convert Forklift-Safety.pptx into a SCORM course for Workday.
+```
+
+Claude inspects the deck first, then proposes a plan and waits for your approval: which slides become images with narration and which become video (slides with animation or embedded video), an optional quiz drafted from the slide text and speaker notes, the completion rule, free or locked navigation, and the SCORM version. Once you approve, it renders the slides through PowerPoint, builds the zip, and starts a local preview that acts as a fake LMS and logs every SCORM call, so you can test resume and scoring before uploading. It also writes an upload guide and a test checklist for the course.
+
+The player ships with a neutral theme. To use your own colours and logo, copy `themes/default/` to a new folder and build with `--theme <name>`.
+
+Needs Windows with desktop PowerPoint, Python with `lxml` and `pywin32`, and `ffmpeg`.
+
+**Use it when:** you have a training deck that needs to become an LMS course.
 
 ---
 
