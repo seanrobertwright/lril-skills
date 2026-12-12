@@ -38,7 +38,9 @@ Read `analysis.json` and present a concise plan for approval. Include:
   points; types: `choice`, `multiple`, `true-false`) and show them for
   editing/approval. Default passing score 80%.
 - **Completion rule**: quiz present → `"quiz"` (pass drives completion);
-  otherwise `"slides"` at 90% viewed. Never propose 100% (Workday bug).
+  otherwise `"slides"` at 90% viewed. Never propose 100% (Workday bug). The
+  player rounds the required slide count up but never requires every slide on
+  a deck of 2+ slides (90% of 9 slides means 8).
 - **Navigation**: ask free vs locked (compliance courses are usually locked).
 - **SCORM version**: default `"2004"` (4th Edition — Workday's recommendation);
   `"1.2"` only if the user has a reason.
@@ -97,8 +99,8 @@ python scripts/preview.py <workdir>/package
 
 `build_package.py` validates the spec, stages the player + assets + manifest in
 `<workdir>/package/`, and zips `<workdir>/<identifier>.zip` with
-`imsmanifest.xml` at the zip root. Heed its size warnings (>500 MB warn,
->4 GB Workday hard limit).
+`imsmanifest.xml` at the zip root. It warns over 500 MB and fails over
+Workday's 4 GB limit, deleting the zip so it cannot be uploaded by mistake.
 
 The preview serves a fake LMS at `http://localhost:8765/preview` — walk the
 course, watch the SCORM call log, reload to test resume, use *Reset attempt*

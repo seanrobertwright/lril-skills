@@ -41,7 +41,15 @@
 
   /* ---------- persistence ---------- */
 
+  // Keeps suspend_data parseable: if the full state is over the LMS limit,
+  // drop the stored quiz answers (nothing reads them back) rather than let
+  // the wrapper refuse the save.
   function serialize() {
+    var json = serializeWith(state.quizAnswers);
+    return json.length > SCORM.maxSuspend() ? serializeWith(null) : json;
+  }
+
+  function serializeWith(answers) {
     return JSON.stringify({
       v: 1,
       c: state.cur,
@@ -50,7 +58,7 @@
       qa: state.quizAttempt,
       qs: state.quizScore,
       qp: state.quizPassed,
-      ans: state.quizAnswers,
+      ans: answers,
       done: state.completed ? 1 : 0
     });
   }
@@ -91,8 +99,12 @@
   function evaluateCompletion() {
     if (state.completed) return;
     if (course.completion.rule === "quiz") return; // quiz submit drives it
-    var pct = (visitedCount() / total) * 100;
-    if (pct >= course.completion.slidesViewedPercent) {
+    // Round the required count up, but never require every slide on a deck of
+    // 2+ slides: 90% of 9 slides would otherwise mean 9 of 9, and Workday may
+    // not register a 100% rule.
+    var need = Math.ceil(total * course.completion.slidesViewedPercent / 100);
+    need = Math.max(1, Math.min(total - 1, need));
+    if (visitedCount() >= need) {
       state.completed = true;
       SCORM.setCompleted(null);
       showBanner("Course complete — your completion has been recorded. Use Save & Exit to finish.");
