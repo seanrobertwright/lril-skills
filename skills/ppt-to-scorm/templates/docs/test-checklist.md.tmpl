@@ -1,0 +1,34 @@
+# Test Checklist — {course_title}
+
+Test in SCORM Cloud (free account, scorm.cloud) first — it runs the same
+Rustici engine Workday is believed to use — then in the Workday sandbox.
+Package: `{zip_name}` (SCORM {scorm_version})
+
+## Import
+- [ ] Zip imports without errors or manifest warnings.
+- [ ] Course title shows as "{course_title}".
+
+## Playback
+- [ ] First slide renders; narration plays automatically.
+- [ ] Video slides ({video_slides}) play with animation + narration intact.
+- [ ] Navigation behaves as configured ({navigation} mode).
+- [ ] Progress bar and table of contents update as slides are viewed.
+
+## Suspend / resume
+- [ ] Exit mid-course via **Save & Exit** → status shows *incomplete*.
+- [ ] Relaunch → course resumes at the same slide with visited slides intact.
+- [ ] (If quiz) exit mid-quiz, relaunch, and confirm sane behavior.
+
+## Completion & scoring
+{completion_checks}
+
+## SCORM data (SCORM Cloud → registration details / debug log)
+- [ ] `Initialize` on launch, `Terminate` on exit — no errors in the log.
+- [ ] Commit fires on slide changes (not only at exit).
+- [ ] {status_check}
+- [ ] Session time recorded and accumulating across launches.
+
+## Sign-off
+- [ ] Tested in Chrome and Edge.
+- [ ] Total package size acceptable for remote or low-bandwidth learners ({size_mb} MB).
+- [ ] Ready for Workday sandbox / production upload.
