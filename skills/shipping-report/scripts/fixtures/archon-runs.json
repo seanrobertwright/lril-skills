@@ -490,7 +490,7 @@
       "active_phase_started_at": null,
       "completed_at": "2026-10-12T08:09:56.000Z",
       "last_activity_at": "2026-10-12T08:09:30.000Z",
-      "working_path": "C:/Users/seanr/AppData/Local/Temp/claude/E--Projects-lril-sdlc-archon/00000000-0000-4000-8000-000000000000/scratchpad/active-probe",
+      "working_path": "C:/Users/me/AppData/Local/Temp/claude/probe/00000000-0000-4000-8000-000000000000/scratchpad/active-probe",
       "output_root": "C:\\Users\\me\\.archon\\workspaces\\_local\\active-probe",
       "checkout_baseline": {
         "kind": "git",
