@@ -133,6 +133,64 @@ describe('install-hook', () => {
     assert.notEqual(box.run('git', ['config', '--global', '--get', 'init.templateDir']).status, 0);
     assert.equal(fs.existsSync(box.env.SHIPPING_REPORT_HOME), false);
     assert.equal(fs.existsSync(path.join(dir, '.git', 'hooks', 'prepare-commit-msg')), false);
+    assert.equal(fs.existsSync(path.join(dir, '.git', 'hooks', 'commit-msg')), false);
+  });
+
+  /**
+   * Commit through an editor (no -m), as a person at a terminal does. The editor writes `typed`
+   * above git's comment template, or leaves the template alone when `typed` is empty.
+   */
+  function editorCommit(box, dir, typed) {
+    const editor = path.join(box.root, `editor-${seq}.mjs`);
+    fs.writeFileSync(
+      editor,
+      `import fs from 'node:fs';\nconst f = process.argv[2];\nfs.writeFileSync(f, ${JSON.stringify(typed)} + fs.readFileSync(f, 'utf8'));\n`,
+    );
+    const quote = (p) => `'${p.replaceAll('\\', '/')}'`;
+    fs.writeFileSync(path.join(dir, `e${seq}.txt`), typed);
+    box.git(dir, 'add', '-A');
+    const env = { ...box.env, GIT_EDITOR: `${quote(process.execPath)} ${quote(editor)}` };
+    return spawnSync('git', ['commit', '-q'], { cwd: dir, env, encoding: 'utf8' });
+  }
+
+  it('stamps a commit whose message is typed in an editor', () => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'typed');
+    assert.equal(box.install().status, 0);
+
+    const result = editorCommit(box, dir, 'Typed in the editor\n');
+    assert.equal(result.status, 0, result.stderr);
+    const message = box.git(dir, 'log', '-1', '--format=%B');
+    assert.match(message, /^Typed in the editor\n/);
+    assert.deepEqual(shippedVia(message), ['terminal']);
+  });
+
+  it('still aborts an editor commit left empty', () => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'empty');
+    assert.equal(box.install().status, 0);
+
+    const result = editorCommit(box, dir, '');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /empty commit message/);
+  });
+
+  it('chains to a repo\'s existing commit-msg hook, which still runs and keeps its veto', () => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'commit-msg');
+    const hook = path.join(dir, '.git', 'hooks', 'commit-msg');
+    fs.writeFileSync(hook, '#!/bin/sh\ngrep -q "^Allowed" "$1" || { echo "rejected by commit-msg" >&2; exit 4; }\n', {
+      mode: 0o755,
+    });
+    fs.chmodSync(hook, 0o755);
+    assert.equal(box.install().status, 0);
+
+    assert.deepEqual(shippedVia(box.commit(dir, 'Allowed work')), ['terminal']);
+    fs.writeFileSync(path.join(dir, 'b.txt'), 'b');
+    box.git(dir, 'add', '-A');
+    const blocked = box.run('git', ['commit', '-q', '-m', 'Not this one'], dir);
+    assert.notEqual(blocked.status, 0);
+    assert.match(blocked.stderr, /rejected by commit-msg/);
   });
 
   function writeConfig(box, config) {
@@ -179,6 +237,14 @@ describe('install-hook', () => {
     const empty = box.install('--root', '');
     assert.equal(empty.status, 1);
     assert.match(empty.stderr, /--root/);
+
+    const blankHome = spawnSync(process.execPath, [INSTALLER], {
+      cwd: box.root,
+      env: { ...box.env, SHIPPING_REPORT_HOME: ' ' },
+      encoding: 'utf8',
+    });
+    assert.equal(blankHome.status, 1);
+    assert.match(blankHome.stderr, /SHIPPING_REPORT_HOME must not be empty/);
   });
 
   it('refuses, changing nothing, when a global core.hooksPath is already set', () => {

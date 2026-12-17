@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 /**
- * Shipped-Via stamp: git's `prepare-commit-msg` hook for /shipping-report.
+ * Shipped-Via stamp: git's `prepare-commit-msg` and `commit-msg` hook for /shipping-report.
  *
  * Usage (git calls it): stamp-hook.mjs <commit-msg-file> [source] [sha]
  *
  * Appends a `Shipped-Via: <channel>` trailer naming the channel that made the commit. A message
- * that already carries a `Shipped-Via:` trailer is left exactly as it is. The hook never blocks a
- * commit: any error leaves the message untouched and the process exits 0.
+ * that already carries a `Shipped-Via:` trailer is left exactly as it is. A message with no
+ * content yet is left alone too: `prepare-commit-msg` runs before the editor opens, so an editor
+ * commit is stamped by `commit-msg`, after the message is typed. The hook never blocks a commit:
+ * any error leaves the message untouched and the process exits 0.
+ *
+ * The installer imports `dataDir` and `comparable` from here, so both scripts share one rule.
  */
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function git(args, input) {
   const result = spawnSync('git', args, { encoding: 'utf8', input, windowsHide: true });
@@ -27,7 +32,7 @@ function isSet(env, key) {
 }
 
 /** A path in comparable form: real (no 8.3 names or links), forward slashes, case-folded on Windows. */
-function comparable(p) {
+export function comparable(p) {
   let real = p;
   try {
     real = fs.realpathSync.native(p);
@@ -54,9 +59,15 @@ function inArchon(env, cwd) {
   return false;
 }
 
-/** The data folder: `$SHIPPING_REPORT_HOME` when set, else `~/.productivity`. */
-function dataDir(env) {
-  return isSet(env, 'SHIPPING_REPORT_HOME') ? path.resolve(env.SHIPPING_REPORT_HOME) : path.join(os.homedir(), '.productivity');
+/**
+ * The data folder: `$SHIPPING_REPORT_HOME` when defined, else `~/.productivity`. Throws when
+ * `SHIPPING_REPORT_HOME` is defined but blank: the installer reports that, and the hook treats it
+ * like a missing config (no factory check).
+ */
+export function dataDir(env) {
+  if (!Object.hasOwn(env, 'SHIPPING_REPORT_HOME')) return path.join(os.homedir(), '.productivity');
+  if (!isSet(env, 'SHIPPING_REPORT_HOME')) throw new Error('SHIPPING_REPORT_HOME must not be empty');
+  return path.resolve(env.SHIPPING_REPORT_HOME);
 }
 
 /** A list of non-empty strings from the config, or an empty list for anything else. */
@@ -120,9 +131,20 @@ export function stamp(msgFile, env, cwd) {
   fs.writeFileSync(msgFile, out);
 }
 
-try {
-  stamp(process.argv[2], process.env, process.cwd());
-} catch {
-  // Never block a commit.
+/** True when node was started on this file, rather than it being imported by the installer. */
+function isEntryPoint() {
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
 }
-process.exit(0);
+
+if (isEntryPoint()) {
+  try {
+    stamp(process.argv[2], process.env, process.cwd());
+  } catch {
+    // Never block a commit.
+  }
+  process.exit(0);
+}

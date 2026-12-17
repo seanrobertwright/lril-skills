@@ -7,7 +7,11 @@
  * - Copies the stamp script into the data folder (`$SHIPPING_REPORT_HOME`, else `~/.productivity`)
  *   as `hooks/stamp-hook.mjs`, so the hook keeps working wherever this skill lives.
  * - Points git's global `init.templateDir` at `git-template/` in the data folder and puts the
- *   hook there, so every repo created or cloned from now on gets it.
+ *   hooks there, so every repo created or cloned from now on gets them.
+ * - Sweeps existing repos under the sweep roots and puts the hooks into each.
+ *
+ * The stamp is installed as both `prepare-commit-msg` (stamps `-m` commits) and `commit-msg`
+ * (stamps a message typed in the editor, which `prepare-commit-msg` sees before it is written).
  *
  * It never sets `core.hooksPath`, because `pre-commit install` refuses to run when one is set.
  */
@@ -17,11 +21,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { comparable, dataDir as sharedDataDir } from './stamp-hook.mjs';
 
 const STAMP_SOURCE = fileURLToPath(new URL('./stamp-hook.mjs', import.meta.url));
-const HOOK_NAME = 'prepare-commit-msg';
-const CHAINED_NAME = `${HOOK_NAME}.pre-shipping-report`;
+const HOOK_NAMES = ['prepare-commit-msg', 'commit-msg'];
+const chainedName = (hook) => `${hook}.pre-shipping-report`;
 export const MARKER = '# shipping-report: Shipped-Via stamp hook';
+
+/** What happened to one hook in one hooks folder. */
+const Outcome = Object.freeze({
+  installed: 'installed',
+  chained: 'chained',
+  updated: 'updated',
+  skipped: 'skipped',
+});
+
+/** How a dry run words each outcome. */
+const DRY_RUN_LABEL = Object.freeze({
+  [Outcome.installed]: 'would install',
+  [Outcome.chained]: 'would chain',
+  [Outcome.updated]: 'would update',
+  [Outcome.skipped]: Outcome.skipped,
+});
 
 class InstallError extends Error {}
 
@@ -31,28 +52,33 @@ function git(args, cwd) {
   return { status: result.status, out: result.stdout.trim(), err: result.stderr.trim() };
 }
 
+/** The data folder, by the same rule the stamp uses, with a blank override reported as an error. */
 function dataDir(env) {
-  const override = env.SHIPPING_REPORT_HOME;
-  if (override !== undefined) {
-    if (override.trim() === '') throw new InstallError('SHIPPING_REPORT_HOME must not be empty');
-    return path.resolve(override);
+  try {
+    return sharedDataDir(env);
+  } catch (err) {
+    throw new InstallError(err.message);
   }
-  return path.join(os.homedir(), '.productivity');
 }
 
-/** A path as a single-quoted sh word, with forward slashes so Git for Windows' sh accepts it. */
+/** A path with forward slashes, the form Git for Windows' sh and git config both accept. */
+function posixPath(p) {
+  return p.replaceAll('\\', '/');
+}
+
+/** A path as a single-quoted sh word. */
 function shQuote(p) {
-  return `'${p.replaceAll('\\', '/').replaceAll("'", "'\\''")}'`;
+  return `'${posixPath(p).replaceAll("'", "'\\''")}'`;
 }
 
 /** The hook git runs. It chains to the hook it replaced, then stamps; the stamp never fails it. */
-function shim(stampPath) {
+function shim(stampPath, hook) {
   return `#!/bin/sh
 ${MARKER} (written by install-hook.mjs; re-run it to update)
 if [ -n "$SHIPPED_VIA_HOOK_ACTIVE" ]; then exit 0; fi
 SHIPPED_VIA_HOOK_ACTIVE=1
 export SHIPPED_VIA_HOOK_ACTIVE
-chained="$(dirname "$0")/${CHAINED_NAME}"
+chained="$(dirname "$0")/${chainedName(hook)}"
 if [ -x "$chained" ]; then
   "$chained" "$@" || exit $?
 fi
@@ -70,32 +96,36 @@ function readIfFile(file) {
 }
 
 /**
- * Write the hook into a hooks folder. A hook already there that is not ours is kept as
- * `prepare-commit-msg.pre-shipping-report`, which ours runs first; one that is ours is refreshed.
- * Returns `installed`, `chained`, `updated`, or `skipped` with a reason. With `dryRun`, decides
- * the outcome and writes nothing.
+ * Write one hook into a hooks folder. A hook already there that is not ours is kept as
+ * `<hook>.pre-shipping-report`, which ours runs first; one that is ours is refreshed. Returns an
+ * `Outcome`, with a reason when skipped. With `dryRun`, decides the outcome and writes nothing.
  */
-function installInto(hooksDir, stampPath, dryRun) {
-  const target = path.join(hooksDir, HOOK_NAME);
-  const chained = path.join(hooksDir, CHAINED_NAME);
+function installHook(hooksDir, hook, stampPath, dryRun) {
+  const target = path.join(hooksDir, hook);
+  const chained = path.join(hooksDir, chainedName(hook));
   const current = readIfFile(target);
-  let outcome = 'installed';
+  let outcome = Outcome.installed;
   if (current !== null && current.includes(MARKER)) {
-    outcome = 'updated';
+    outcome = Outcome.updated;
   } else if (current !== null) {
     if (fs.existsSync(chained)) {
-      return { outcome: 'skipped', reason: `both ${HOOK_NAME} and ${CHAINED_NAME} exist and neither is ours` };
+      return { hook, outcome: Outcome.skipped, reason: `both ${hook} and ${chainedName(hook)} exist and neither is ours` };
     }
-    outcome = 'chained';
+    outcome = Outcome.chained;
   } else if (fs.existsSync(target)) {
-    return { outcome: 'skipped', reason: `${HOOK_NAME} is not a regular file` };
+    return { hook, outcome: Outcome.skipped, reason: `${hook} is not a regular file` };
   }
-  if (dryRun) return { outcome };
+  if (dryRun) return { hook, outcome };
   fs.mkdirSync(hooksDir, { recursive: true });
-  if (outcome === 'chained') fs.renameSync(target, chained);
-  fs.writeFileSync(target, shim(stampPath), { mode: 0o755 });
+  if (outcome === Outcome.chained) fs.renameSync(target, chained);
+  fs.writeFileSync(target, shim(stampPath, hook), { mode: 0o755 });
   fs.chmodSync(target, 0o755);
-  return { outcome };
+  return { hook, outcome };
+}
+
+/** Write every stamp hook into a hooks folder: one result per hook. */
+function installInto(hooksDir, stampPath, dryRun) {
+  return HOOK_NAMES.map((hook) => installHook(hooksDir, hook, stampPath, dryRun));
 }
 
 /** The default sweep roots: the Archon workspaces and the projects folder in the home folder. */
@@ -148,19 +178,18 @@ function sweep(roots, stampPath, dryRun) {
     for (const repo of findRepos(root)) {
       const hooksDir = hooksDirOf(repo);
       if (hooksDir === null) {
-        results.push({ repo, outcome: 'skipped', reason: 'not a readable git repo' });
+        results.push({ repo, outcome: Outcome.skipped, reason: 'not a readable git repo' });
         continue;
       }
       const own = git(['config', '--local', '--get', 'core.hooksPath'], repo);
       if (own.status === 0) {
-        results.push({ repo, outcome: 'skipped', reason: `sets its own core.hooksPath (${own.out})` });
+        results.push({ repo, outcome: Outcome.skipped, reason: `sets its own core.hooksPath (${own.out})` });
         continue;
       }
-      const resolved = path.resolve(hooksDir);
-      const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      const key = comparable(hooksDir);
       if (seen.has(key)) continue;
       seen.add(key);
-      results.push({ repo, ...installInto(hooksDir, stampPath, dryRun) });
+      for (const result of installInto(hooksDir, stampPath, dryRun)) results.push({ repo, ...result });
     }
   }
   return results;
@@ -242,7 +271,7 @@ export function install(env, argv) {
   const template = installInto(path.join(templateDir, 'hooks'), stampPath, dryRun);
   const setTemplateDir = existing.status !== 0 || existing.out === '';
   if (setTemplateDir && !dryRun) {
-    const set = git(['config', '--global', 'init.templateDir', templateDir.replaceAll('\\', '/')]);
+    const set = git(['config', '--global', 'init.templateDir', posixPath(templateDir)]);
     if (set.status !== 0) throw new InstallError(`could not set init.templateDir: ${set.err}`);
   }
 
@@ -254,13 +283,12 @@ function main() {
   try {
     const result = install(process.env, process.argv.slice(2));
     const would = result.dryRun ? 'would ' : '';
-    const verbs = { installed: 'install', chained: 'chain', updated: 'update' };
-    const label = (outcome) => (result.dryRun && Object.hasOwn(verbs, outcome) ? `would ${verbs[outcome]}` : outcome);
-    const line = (r, where) => `${label(r.outcome)}: ${where}${r.reason ? ` (${r.reason})` : ''}`;
+    const label = (outcome) => (result.dryRun ? DRY_RUN_LABEL[outcome] : outcome);
+    const line = (r, where) => `${label(r.outcome)}: ${where}${r.hook ? ` [${r.hook}]` : ''}${r.reason ? ` (${r.reason})` : ''}`;
     if (result.dryRun) console.log('dry run: nothing has been changed');
     console.log(`${would}copy the stamp to ${result.stampPath}`);
     console.log(`${would}${result.setTemplateDir ? 'set' : 'keep'} init.templateDir: ${result.templateDir}`);
-    console.log(line(result.template, `template hook in ${result.templateDir}`));
+    for (const r of result.template) console.log(line(r, `template hooks in ${result.templateDir}`));
     console.log(`sweep roots: ${result.roots.join(', ')}`);
     for (const r of result.repos) console.log(line(r, r.repo));
     return 0;

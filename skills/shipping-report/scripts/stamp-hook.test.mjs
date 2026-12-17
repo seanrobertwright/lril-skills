@@ -136,6 +136,13 @@ describe('stamp hook', () => {
     assert.deepEqual(trailers(run.message, 'Shipped-Via'), ['terminal']);
   });
 
+  it('skips the factory check, without failing, when SHIPPING_REPORT_HOME is blank', () => {
+    const env = cleanEnv({ SHIPPING_REPORT_HOME: '  ', ARCHON_WORKFLOW_NAME: 'software-factory-build' });
+    const run = runHook({ env });
+    assert.equal(run.status, 0);
+    assert.deepEqual(trailers(run.message, 'Shipped-Via'), ['terminal']);
+  });
+
   it('leaves a single trailer when it runs twice on the same message (amend, rebase)', () => {
     const first = runHook({ env: cleanEnv({ CLAUDE_CODE_REMOTE: '1', QUAY_TERMINAL_ID: 'p' }) });
     const second = runHook({ message: first.message, env: cleanEnv({ CLAUDE_CODE_REMOTE: '1', QUAY_TERMINAL_ID: 'p' }) });
