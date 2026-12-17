@@ -19,9 +19,11 @@
  *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
+ *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
  *   }
  *
- * Quality signals and their rates are defined in quality.mjs.
+ * Quality signals and their rates are defined in quality.mjs. Hands-on hours, leverage and cost
+ * are defined in effort.mjs; `sessions` is the transcript reader's readTranscriptActivity output.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
@@ -44,7 +46,8 @@
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
-import { exclusionReason } from './filters.mjs';
+import { effortOf } from './effort.mjs';
+import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
@@ -179,13 +182,8 @@ function matchingRuns(pr, mergedMs, runIndex) {
 function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
   const repos = new Map();
   for (const run of archonRuns) {
-    if (!isCompletedImplementRun(run)) continue;
+    if (!isCompletedImplementRun(run) || !runCounts(run, config, todayDate)) continue;
     const k = repoKey(run.repo);
-    if (config.exclude.includes(k)) continue;
-    const startedMs = parseTimestamp(run.startedAt);
-    if (startedMs === null) continue;
-    const startedDate = dateInZone(startedMs, config.timeZone);
-    if (startedDate < config.baseline || startedDate > todayDate) continue;
     if (!repos.has(k)) repos.set(k, { repo: run.repo, completedRuns: 0, matchedRuns: 0 });
     const row = repos.get(k);
     row.completedRuns += 1;
@@ -294,7 +292,16 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, commits = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
+export function analyze({
+  prs,
+  commits = [],
+  config,
+  todayDate,
+  archonRuns = [],
+  archonProblem = null,
+  transcripts = [],
+  sessions = [],
+}) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
   const { timeZone, baseline } = config;
@@ -314,8 +321,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       dropped['bad timestamp'] += 1;
       continue;
     }
-    const mergedDate = dateInZone(merged, timeZone);
-    if (mergedDate < baseline || mergedDate > todayDate) {
+    if (!inReportRange(merged, config, todayDate)) {
       dropped['outside range'] += 1;
       continue;
     }
@@ -329,7 +335,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       url: pr.url,
       mergedAt: pr.mergedAt,
       mergedMs: merged,
-      mergedDate,
+      mergedDate: dateInZone(merged, timeZone),
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
       channel: channelOf(pr),
@@ -399,5 +405,6 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
     },
     prs: rows,
     quality: qualityRates(rows, weeks),
+    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
   };
 }

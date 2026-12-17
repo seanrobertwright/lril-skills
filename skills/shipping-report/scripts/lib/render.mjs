@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 
 import { CHANNELS, Confidence } from './analyze.mjs';
+import { ARCHON_COST_KEYS } from './effort.mjs';
 import { RATE_FIELDS } from './quality.mjs';
 
 export const TABLE_LIMIT = 100;
@@ -94,6 +95,41 @@ export function formatPerPr(value) {
 
 const RATE_FORMATS = { percent: formatPercent, perPr: formatPerPr };
 
+/** Merged PRs per hands-on hour to two decimal places, or a dash when there were no hours. */
+export function formatPerHour(value) {
+  if (value === null || value === undefined) return '—';
+  return value.toFixed(2);
+}
+
+/** A token count in short form (`950`, `12.3k`, `4.5M`, `1.2B`), or a dash for no record. */
+export function formatTokens(value) {
+  if (value === null || value === undefined) return '—';
+  for (const [size, suffix] of [
+    [1e9, 'B'],
+    [1e6, 'M'],
+    [1e3, 'k'],
+  ]) {
+    if (value >= size) return `${(value / size).toFixed(1)}${suffix}`;
+  }
+  return String(Math.round(value));
+}
+
+/**
+ * A dollar figure. Every dollar amount on the dashboard and in chat comes from Archon's own
+ * per-run cost, which is what the API would have charged, not what was paid, so the label is part
+ * of the figure and no dollar amount can be shown without it.
+ */
+export function formatUsd(value) {
+  if (value === null || value === undefined) return '—';
+  const amount = value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `$${amount} API-equivalent`;
+}
+
+/** Hands-on time in hours to one decimal place, however long it is. */
+export function formatHandsOn(hours) {
+  return `${hours.toFixed(1)} h`;
+}
+
 function rateProblems(row, where) {
   const problems = [];
   if (!Number.isInteger(row?.merged) || row.merged < 0) problems.push(`${where}: needs a non-negative integer merged`);
@@ -117,6 +153,38 @@ function qualityProblems(quality) {
   problems.push(...rateProblems(quality.totals, 'quality.totals'));
   problems.push(...listProblems(quality.weeks, 'quality.weeks'));
   problems.push(...listProblems(quality.channels, 'quality.channels'));
+  return problems;
+}
+
+const isCount = (v) => Number.isFinite(v) && v >= 0;
+const isCountOrNull = (v) => v === null || isCount(v);
+
+/** Problems with the effort section (see effort.mjs). An absent section is allowed. */
+function effortProblems(effort) {
+  if (effort === undefined) return [];
+  if (!effort || typeof effort !== 'object') return ['effort: must be an object'];
+  const problems = [];
+  for (const key of ['gapMinutes', 'handsOnHours', 'sessions']) {
+    if (!isCount(effort[key])) problems.push(`effort.${key}: must be a non-negative number`);
+  }
+  const rowProblems = (r, where) => {
+    if (!r || typeof r !== 'object') return [`${where}: must be an object`];
+    const out = [];
+    if (!Number.isInteger(r.merged) || r.merged < 0) out.push(`${where}.merged: must be a non-negative integer`);
+    for (const key of ['prsPerHandsOnHour', 'tokens', 'tokensPerPr']) {
+      if (!isCountOrNull(r[key])) out.push(`${where}.${key}: must be null or a non-negative number`);
+    }
+    return out;
+  };
+  if (!Array.isArray(effort.channels)) problems.push('effort.channels: must be a list');
+  else effort.channels.forEach((r, i) => problems.push(...rowProblems(r, `effort.channels[${i}]`)));
+  problems.push(...rowProblems(effort.total, 'effort.total'));
+  const a = effort.archon;
+  if (!a || typeof a !== 'object' || typeof a.available !== 'boolean') problems.push('effort.archon: needs available');
+  else
+    for (const key of ARCHON_COST_KEYS) {
+      if (!isCountOrNull(a[key])) problems.push(`effort.archon.${key}: must be null or a non-negative number`);
+    }
   return problems;
 }
 
@@ -150,6 +218,7 @@ export function validateModel(model) {
   }
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
   problems.push(...qualityProblems(model.quality));
+  problems.push(...effortProblems(model.effort));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
   return model;
 }
@@ -390,6 +459,29 @@ function qualitySection(quality, totals) {
 </details>`;
 }
 
+/** The leverage and cost section. Empty when the model has no effort. */
+function effortSection(effort) {
+  if (!effort) return '';
+  const shown = effort.channels.filter((c) => c.merged > 0 || (c.tokens ?? 0) > 0);
+  const cellsOf = (r) =>
+    [r.merged, formatPerHour(r.prsPerHandsOnHour), formatTokens(r.tokens), formatTokens(r.tokensPerPr)]
+      .map((v) => `<td class="n">${esc(v)}</td>`)
+      .join('');
+  const rows = shown.map((c) => `<tr><td>${esc(channelLabel(c.channel))}</td>${cellsOf(c)}</tr>`).join('');
+  return `<h2>Leverage and cost</h2>
+<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record, and the all-channels tokens per merged PR is left blank while any merged PR is in such a channel.</p>
+<table><thead><tr><th scope="col">Channel</th><th scope="col">Merged</th><th scope="col">Merged PRs per hands-on hour</th><th scope="col">Tokens</th><th scope="col">Tokens per merged PR</th></tr></thead>
+<tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${cellsOf(effort.total)}</tr></tfoot></table>
+${archonRunsNote(effort.archon)}`;
+}
+
+/** The Archon wasted-run rate and cost, as one note. */
+function archonRunsNote(archon) {
+  if (!archon.available) return '<p class="note">Archon runs could not be read, so there is no token or cost figure.</p>';
+  if (archon.runs === 0 && archon.tokens === 0) return '<p class="note">No Archon runs in this range.</p>';
+  return `<p class="note">${esc(archon.wastedRuns)} of ${esc(archon.runs)} Archon runs (${esc(formatPercent(archon.wastedRate))}) were cancelled or failed, spending ${esc(formatTokens(archon.wastedTokens))} tokens that shipped nothing. Archon runs cost ${esc(formatUsd(archon.costUsd))} in all, ${esc(formatUsd(archon.costPerPrUsd))} per merged archon PR: Archon's own estimate of what the API would charge, not what was paid. Run counts are of runs that ended; tokens and cost count every run in range.</p>`;
+}
+
 export function renderHtml(model) {
   validateModel(model);
   const { range, totals, weeks, prs } = model;
@@ -477,6 +569,7 @@ ${shareChart}
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
 ${qualitySection(model.quality, totals)}
+${effortSection(model.effort)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
 <table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
@@ -485,6 +578,24 @@ ${qualitySection(model.quality, totals)}
 </body>
 </html>
 `;
+}
+
+/** The chat lines for leverage and cost. */
+function effortLines(effort) {
+  const split = effort.channels
+    .filter((c) => c.merged > 0)
+    .map((c) => `${channelLabel(c.channel)} ${formatPerHour(c.prsPerHandsOnHour)}`);
+  const lines = [
+    `- Leverage: **${formatPerHour(effort.total.prsPerHandsOnHour)}** merged PRs per hands-on hour (${formatHandsOn(effort.handsOnHours)} hands-on over ${effort.sessions} sessions)${split.length ? `; ${split.join(', ')}` : ''}`,
+  ];
+  const { archon } = effort;
+  if (archon.available) {
+    const perPr = effort.channels.find((c) => c.channel === 'archon')?.tokensPerPr ?? null;
+    lines.push(
+      `- Cost: **${formatTokens(perPr)}** tokens per merged archon PR; ${archon.wastedRuns} of ${archon.runs} Archon runs (${formatPercent(archon.wastedRate)}) cancelled or failed; ${formatUsd(archon.costUsd)} in all, ${formatUsd(archon.costPerPrUsd)} per merged archon PR`,
+    );
+  }
+  return lines;
 }
 
 /** The short chat summary. Holds no PR titles, so it needs no Markdown escaping of GitHub text. */
@@ -521,6 +632,7 @@ export function renderMarkdown(model, htmlPath) {
       `- Quality: ${formatPercent(q.revertRate)} reverted, ${formatPercent(q.followUpRate)} followed up by a fix within ${model.quality.followUpDays} days, ${formatPerPr(q.reviewRoundsPerPr)} review rounds and ${formatPerPr(q.failedChecksPerPr)} failed CI runs per PR`,
     );
   }
+  if (model.effort) lines.push(...effortLines(model.effort));
   if (dropped.length) lines.push(`- Left out: ${dropped.map(([why, n]) => `${n} ${why}`).join(', ')}`);
   const recent = weeks.slice(-8).reverse();
   if (recent.length) {

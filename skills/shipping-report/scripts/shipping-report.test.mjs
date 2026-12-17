@@ -149,6 +149,22 @@ describe('main', () => {
       assert.match(fs.readFileSync(result.htmlPath, 'utf8'), /Archon match rate/);
     }));
 
+  it('measures hands-on hours from the Claude Code sessions and reports leverage', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const projects = path.join(dir, 'projects');
+      const entry = (timestamp) => JSON.stringify({ type: 'user', cwd: 'E:\\app', entrypoint: 'cli', isSidechain: false, timestamp });
+      fs.mkdirSync(path.join(projects, 'E--app'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projects, 'E--app', 's.jsonl'),
+        ['2026-03-02T09:00:00Z', '2026-03-02T09:20:00Z', '2026-03-02T09:40:00Z', '2026-03-02T10:00:00Z'].map(entry).join('\n'),
+      );
+      const result = main(['--offline'], { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects, nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} });
+      assert.equal(result.model.effort.handsOnHours, 1);
+      assert.match(fs.readFileSync(result.htmlPath, 'utf8'), /<h2>Leverage and cost<\/h2>/);
+      assert.match(result.summary, /- Leverage: /);
+    }));
+
   it('still reports when Archon cannot be read, and says why', () =>
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
