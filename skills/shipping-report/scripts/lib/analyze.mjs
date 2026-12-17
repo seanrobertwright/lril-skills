@@ -17,6 +17,7 @@
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
+import { qualityFlags } from './quality.mjs';
 
 export function median(values) {
   if (values.length === 0) return null;
@@ -58,12 +59,15 @@ export function analyze({ prs, config, todayDate }) {
       mergedDate,
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
+      quality: pr.quality ?? null,
     });
   }
 
   counted.sort((a, b) => b.mergedMs - a.mergedMs || a.id.localeCompare(b.id));
   const firstMerge = counted.length ? counted[counted.length - 1].mergedDate : null;
   const from = firstMerge && firstMerge > baseline ? firstMerge : baseline;
+
+  const flags = qualityFlags(counted);
 
   const byWeek = new Map();
   for (const pr of counted) {
@@ -87,6 +91,6 @@ export function analyze({ prs, config, todayDate }) {
       dropped,
     },
     weeks,
-    prs: counted.map(({ mergedMs, ...rest }) => rest),
+    prs: counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) })),
   };
 }
