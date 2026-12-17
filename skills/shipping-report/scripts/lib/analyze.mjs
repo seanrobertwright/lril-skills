@@ -35,6 +35,7 @@
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
+import { effortOf } from './effort.mjs';
 import { exclusionReason } from './filters.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
@@ -221,7 +222,16 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, commits = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
+export function analyze({
+  prs,
+  commits = [],
+  config,
+  todayDate,
+  archonRuns = [],
+  archonProblem = null,
+  transcripts = [],
+  sessions = [],
+}) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
   const { timeZone, baseline } = config;
@@ -321,5 +331,6 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
     },
     prs: rows,
     quality: qualityRates(rows, weeks),
+    effort: effortOf({ sessions, config, todayDate }),
   };
 }
