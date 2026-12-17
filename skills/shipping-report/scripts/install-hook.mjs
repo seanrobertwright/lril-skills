@@ -2,7 +2,7 @@
 /**
  * Installs the Shipped-Via stamp hook (`stamp-hook.mjs`) for /shipping-report.
  *
- * Usage: install-hook.mjs
+ * Usage: install-hook.mjs [--dry-run] [--root <dir>]...
  *
  * - Copies the stamp script into the data folder (`$SHIPPING_REPORT_HOME`, else `~/.productivity`)
  *   as `hooks/stamp-hook.mjs`, so the hook keeps working wherever this skill lives.
@@ -72,10 +72,10 @@ function readIfFile(file) {
 /**
  * Write the hook into a hooks folder. A hook already there that is not ours is kept as
  * `prepare-commit-msg.pre-shipping-report`, which ours runs first; one that is ours is refreshed.
- * Returns `installed`, `chained`, `updated`, or `skipped` with a reason.
+ * Returns `installed`, `chained`, `updated`, or `skipped` with a reason. With `dryRun`, decides
+ * the outcome and writes nothing.
  */
-function installInto(hooksDir, stampPath) {
-  fs.mkdirSync(hooksDir, { recursive: true });
+function installInto(hooksDir, stampPath, dryRun) {
   const target = path.join(hooksDir, HOOK_NAME);
   const chained = path.join(hooksDir, CHAINED_NAME);
   const current = readIfFile(target);
@@ -86,11 +86,13 @@ function installInto(hooksDir, stampPath) {
     if (fs.existsSync(chained)) {
       return { outcome: 'skipped', reason: `both ${HOOK_NAME} and ${CHAINED_NAME} exist and neither is ours` };
     }
-    fs.renameSync(target, chained);
     outcome = 'chained';
   } else if (fs.existsSync(target)) {
     return { outcome: 'skipped', reason: `${HOOK_NAME} is not a regular file` };
   }
+  if (dryRun) return { outcome };
+  fs.mkdirSync(hooksDir, { recursive: true });
+  if (outcome === 'chained') fs.renameSync(target, chained);
   fs.writeFileSync(target, shim(stampPath), { mode: 0o755 });
   fs.chmodSync(target, 0o755);
   return { outcome };
@@ -139,7 +141,7 @@ function hooksDirOf(repo) {
   return path.join(common.out, 'hooks');
 }
 
-function sweep(roots, stampPath) {
+function sweep(roots, stampPath, dryRun) {
   const seen = new Set();
   const results = [];
   for (const root of roots) {
@@ -149,36 +151,118 @@ function sweep(roots, stampPath) {
         results.push({ repo, outcome: 'skipped', reason: 'not a readable git repo' });
         continue;
       }
+      const own = git(['config', '--local', '--get', 'core.hooksPath'], repo);
+      if (own.status === 0) {
+        results.push({ repo, outcome: 'skipped', reason: `sets its own core.hooksPath (${own.out})` });
+        continue;
+      }
       const resolved = path.resolve(hooksDir);
       const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
       if (seen.has(key)) continue;
       seen.add(key);
-      results.push({ repo, ...installInto(hooksDir, stampPath) });
+      results.push({ repo, ...installInto(hooksDir, stampPath, dryRun) });
     }
   }
   return results;
 }
 
-export function install(env) {
+/** Parse the command line: `--root <dir>` (repeatable) and `--dry-run`. Anything else is an error. */
+function parseArgs(argv) {
+  const roots = [];
+  let dryRun = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--root') {
+      const value = argv[i + 1];
+      if (value === undefined || value.trim() === '') throw new InstallError('--root needs a folder path');
+      roots.push(path.resolve(value));
+      i += 1;
+    } else {
+      throw new InstallError(`unknown argument ${arg} (usage: install-hook.mjs [--dry-run] [--root <dir>]...)`);
+    }
+  }
+  return { roots, dryRun };
+}
+
+/**
+ * The sweep roots from `config.json` in the data folder: `sweepRoots`, a list of folder paths
+ * (`~/` expands to the home folder). Returns null when there is no config or no such key.
+ */
+function configuredRoots(data) {
+  const file = path.join(data, 'config.json');
+  if (!fs.existsSync(file)) return null;
+  let config;
+  try {
+    config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new InstallError(`${file} is not valid JSON (${err.message})`);
+  }
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new InstallError(`${file} must hold a JSON object`);
+  }
+  if (!Object.hasOwn(config, 'sweepRoots')) return null;
+  const roots = config.sweepRoots;
+  if (!Array.isArray(roots)) throw new InstallError(`${file}: sweepRoots must be a list of folder paths`);
+  return roots.map((root, i) => {
+    if (typeof root !== 'string' || root.trim() === '') {
+      throw new InstallError(`${file}: sweepRoots[${i}] must be a non-empty folder path`);
+    }
+    return path.resolve(root.startsWith('~/') ? path.join(os.homedir(), root.slice(2)) : root);
+  });
+}
+
+export function install(env, argv) {
+  const args = parseArgs(argv);
   const data = dataDir(env);
+  const roots = args.roots.length ? args.roots : (configuredRoots(data) ?? defaultRoots(env));
+  // With a global or system hooks path, git never runs a repo's own hooks, so installing is
+  // pointless; and pre-commit refuses to install there too. Command-line config (set by a
+  // terminal multiplexer for its own session) is deliberately not checked.
+  for (const scope of ['--system', '--global']) {
+    const set = git(['config', scope, '--get', 'core.hooksPath']);
+    if (set.status === 0) {
+      throw new InstallError(
+        `core.hooksPath is set in ${scope.slice(2)} git config (${set.out}), so git would never run the hook. ` +
+          'Unset it (git config ' + scope + ' --unset-all core.hooksPath) and run this again.',
+      );
+    }
+  }
+  const { dryRun } = args;
   const stampPath = path.join(data, 'hooks', 'stamp-hook.mjs');
-  fs.mkdirSync(path.dirname(stampPath), { recursive: true });
-  fs.copyFileSync(STAMP_SOURCE, stampPath);
+  if (!dryRun) {
+    fs.mkdirSync(path.dirname(stampPath), { recursive: true });
+    fs.copyFileSync(STAMP_SOURCE, stampPath);
+  }
 
-  const templateDir = path.join(data, 'git-template');
-  installInto(path.join(templateDir, 'hooks'), stampPath);
-  const set = git(['config', '--global', 'init.templateDir', templateDir.replaceAll('\\', '/')]);
-  if (set.status !== 0) throw new InstallError(`could not set init.templateDir: ${set.err}`);
+  // An init.templateDir the user already has is kept, and the hook goes into it.
+  const existing = git(['config', '--global', '--path', '--get', 'init.templateDir']);
+  const templateDir = existing.status === 0 && existing.out !== '' ? path.resolve(existing.out) : path.join(data, 'git-template');
+  const template = installInto(path.join(templateDir, 'hooks'), stampPath, dryRun);
+  const setTemplateDir = existing.status !== 0 || existing.out === '';
+  if (setTemplateDir && !dryRun) {
+    const set = git(['config', '--global', 'init.templateDir', templateDir.replaceAll('\\', '/')]);
+    if (set.status !== 0) throw new InstallError(`could not set init.templateDir: ${set.err}`);
+  }
 
-  const repos = sweep(defaultRoots(env), stampPath);
-  return { templateDir, repos };
+  const repos = sweep(roots, stampPath, dryRun);
+  return { dryRun, stampPath, templateDir, setTemplateDir, template, roots, repos };
 }
 
 function main() {
   try {
-    const result = install(process.env);
-    console.log(`init.templateDir: ${result.templateDir}`);
-    for (const r of result.repos) console.log(`${r.outcome}: ${r.repo}${r.reason ? ` (${r.reason})` : ''}`);
+    const result = install(process.env, process.argv.slice(2));
+    const would = result.dryRun ? 'would ' : '';
+    const verbs = { installed: 'install', chained: 'chain', updated: 'update' };
+    const label = (outcome) => (result.dryRun && Object.hasOwn(verbs, outcome) ? `would ${verbs[outcome]}` : outcome);
+    const line = (r, where) => `${label(r.outcome)}: ${where}${r.reason ? ` (${r.reason})` : ''}`;
+    if (result.dryRun) console.log('dry run: nothing has been changed');
+    console.log(`${would}copy the stamp to ${result.stampPath}`);
+    console.log(`${would}${result.setTemplateDir ? 'set' : 'keep'} init.templateDir: ${result.templateDir}`);
+    console.log(line(result.template, `template hook in ${result.templateDir}`));
+    console.log(`sweep roots: ${result.roots.join(', ')}`);
+    for (const r of result.repos) console.log(line(r, r.repo));
     return 0;
   } catch (err) {
     if (!(err instanceof InstallError)) throw err;

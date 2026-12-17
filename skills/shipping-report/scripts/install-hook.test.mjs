@@ -101,6 +101,121 @@ describe('install-hook', () => {
     assert.deepEqual(shippedVia(box.commit(outside, 'Unswept work')), []);
   });
 
+  it('adds the hook to an init.templateDir the user already has, keeping its own hook', () => {
+    const box = sandbox();
+    const template = path.join(box.root, 'my-template');
+    const counter = path.join(box.root, 'template-hook.log').replaceAll('\\', '/');
+    fs.mkdirSync(path.join(template, 'hooks'), { recursive: true });
+    const own = path.join(template, 'hooks', 'prepare-commit-msg');
+    fs.writeFileSync(own, `#!/bin/sh\necho ran >> '${counter}'\n`, { mode: 0o755 });
+    fs.chmodSync(own, 0o755);
+    const configured = template.replaceAll('\\', '/');
+    box.git(box.root, 'config', '--global', 'init.templateDir', configured);
+
+    assert.equal(box.install().status, 0);
+    assert.equal(box.git(box.root, 'config', '--global', 'init.templateDir'), configured);
+
+    const fresh = box.repo('new-clone');
+    assert.deepEqual(shippedVia(box.commit(fresh, 'From my template')), ['terminal']);
+    assert.equal(fs.readFileSync(counter, 'utf8').trim(), 'ran');
+  });
+
+  it('covers a linked Archon worktree whose main checkout lives outside the roots', () => {
+    const box = sandbox();
+    const main = box.repo('elsewhere', 'widget');
+    box.commit(main, 'Initial');
+    const worktree = path.join(box.home, '.archon', 'workspaces', 'acme', 'widget', 'worktrees', 'task-1');
+    box.git(main, 'worktree', 'add', '-q', '-b', 'task-1', worktree);
+
+    const result = box.install();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(shippedVia(box.commit(worktree, 'Archon task')), ['archon']);
+  });
+
+  it('with --dry-run, reports what it would do and changes nothing', () => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'gadget');
+
+    const result = box.install('--dry-run');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /would set init\.templateDir/);
+    assert.match(result.stdout, /would install: .*gadget/);
+    assert.notEqual(box.run('git', ['config', '--global', '--get', 'init.templateDir']).status, 0);
+    assert.equal(fs.existsSync(box.env.SHIPPING_REPORT_HOME), false);
+    assert.equal(fs.existsSync(path.join(dir, '.git', 'hooks', 'prepare-commit-msg')), false);
+  });
+
+  function writeConfig(box, config) {
+    fs.mkdirSync(box.env.SHIPPING_REPORT_HOME, { recursive: true });
+    fs.writeFileSync(path.join(box.env.SHIPPING_REPORT_HOME, 'config.json'), JSON.stringify(config));
+  }
+
+  it('sweeps the roots listed in the config instead of the defaults', () => {
+    const box = sandbox();
+    const custom = box.repo('code', 'tool');
+    const defaultOnly = box.repo('home', 'Projects', 'gadget');
+    writeConfig(box, { sweepRoots: [path.join(box.root, 'code')] });
+
+    const result = box.install();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(shippedVia(box.commit(custom, 'Custom root')), ['terminal']);
+    assert.deepEqual(shippedVia(box.commit(defaultOnly, 'Not swept')), []);
+  });
+
+  it('sweeps the --root folders given on the command line instead of the config', () => {
+    const box = sandbox();
+    const flagged = box.repo('flagged', 'tool');
+    const configured = box.repo('code', 'tool');
+    writeConfig(box, { sweepRoots: [path.join(box.root, 'code')] });
+
+    const result = box.install('--root', path.join(box.root, 'flagged'));
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(shippedVia(box.commit(flagged, 'Flagged root')), ['terminal']);
+    assert.deepEqual(shippedVia(box.commit(configured, 'Not swept')), []);
+  });
+
+  it('rejects malformed sweep roots and unknown flags with a clear message, changing nothing', () => {
+    const box = sandbox();
+    writeConfig(box, { sweepRoots: ['  '] });
+    const bad = box.install();
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /sweepRoots\[0\]/);
+    assert.notEqual(box.run('git', ['config', '--global', '--get', 'init.templateDir']).status, 0);
+
+    const unknown = box.install('--frobnicate');
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /--frobnicate/);
+
+    const empty = box.install('--root', '');
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /--root/);
+  });
+
+  it('refuses, changing nothing, when a global core.hooksPath is already set', () => {
+    const box = sandbox();
+    box.repo('home', 'Projects', 'gadget');
+    box.git(box.root, 'config', '--global', 'core.hooksPath', path.join(box.root, 'global-hooks').replaceAll('\\', '/'));
+
+    const result = box.install();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /core\.hooksPath/);
+    assert.notEqual(box.run('git', ['config', '--global', '--get', 'init.templateDir']).status, 0);
+  });
+
+  it('skips a repo that sets its own core.hooksPath, and leaves that folder alone', () => {
+    const box = sandbox();
+    const husky = box.repo('home', 'Projects', 'husky');
+    box.git(husky, 'config', 'core.hooksPath', '.husky');
+    const plain = box.repo('home', 'Projects', 'plain');
+
+    const result = box.install();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /skipped: .*husky.*core\.hooksPath/);
+    assert.equal(fs.existsSync(path.join(husky, '.husky')), false);
+    assert.equal(fs.existsSync(path.join(husky, '.git', 'hooks', 'prepare-commit-msg')), false);
+    assert.deepEqual(shippedVia(box.commit(plain, 'Plain repo')), ['terminal']);
+  });
+
   /** A repo whose own prepare-commit-msg hook adds a trailer and counts its runs in a file. */
   function repoWithOwnHook(box, ...parts) {
     const dir = box.repo(...parts);
