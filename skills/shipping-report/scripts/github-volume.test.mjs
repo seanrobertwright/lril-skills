@@ -35,6 +35,7 @@ function volumeResponse(number) {
           changedFiles: 2,
           commits: { totalCount: number },
           files: {
+            pageInfo: { hasNextPage: false, endCursor: null },
             nodes: [
               { path: 'src/a.js', additions: 20, deletions: 1 },
               { path: 'package-lock.json', additions: 80, deletions: 9 },
@@ -79,6 +80,38 @@ describe('volumeReader', () => {
 
       collect({ dir, readers: [volumeReader({ dir, config, run: fakeGh(calls) })] });
       assert.equal(calls.length, 1, 'a second run reads nothing again');
+    }));
+
+  it('pages through every file of a PR with more than one page of files', () =>
+    withStore((dir) => {
+      savePrs(dir, [storedPr(1)]);
+      const calls = [];
+      const page = (after, hasNextPage, endCursor, nodes) =>
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                additions: 300,
+                deletions: 30,
+                changedFiles: 3,
+                commits: { totalCount: 2 },
+                files: { pageInfo: { hasNextPage, endCursor }, nodes },
+              },
+            },
+          },
+        });
+      const run = fakeGh(calls, (_number, args) => {
+        const after = args.find((a) => a.startsWith('after='))?.slice('after='.length) ?? null;
+        if (after === null) return page(after, true, 'c1', [{ path: 'src/a.js', additions: 100, deletions: 10 }]);
+        if (after === 'c1') return page(after, true, 'c2', [{ path: 'src/b.js', additions: 100, deletions: 10 }]);
+        return page(after, false, null, [{ path: 'vendor/lib.js', additions: 100, deletions: 10 }]);
+      });
+      collect({ dir, readers: [volumeReader({ dir, config, run })] });
+      assert.equal(calls.length, 3, 'one call per page of files');
+      assert.deepEqual(
+        readPrs(dir)[0].volume.files.map((f) => f.path),
+        ['src/a.js', 'src/b.js', 'vendor/lib.js'],
+      );
     }));
 
   it('logs a PR GitHub has no volume for and goes on with the rest', () =>

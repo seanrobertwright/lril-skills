@@ -1,7 +1,8 @@
 /**
- * The GitHub reader for volume: one GraphQL call per stored PR for its commit count, lines added
- * and deleted, files changed, and the first FILES files with their own line counts, so the
- * analyzer can leave lockfiles and generated files out (see volume.mjs). A merged PR's volume does
+ * The GitHub reader for volume: one GraphQL call per stored PR (plus one per further FILES
+ * files) for its commit count, lines added and deleted, files changed, and every changed file with
+ * its own line counts, so the analyzer can leave lockfiles and generated files out (see
+ * volume.mjs). A merged PR's volume does
  * not change, so a PR whose stored record carries `volume` is never fetched again; PRs stored
  * before volume was collected get theirs on the next run.
  *
@@ -15,18 +16,22 @@
  */
 
 import { exclusionReason } from './filters.mjs';
-import { ghRunner } from './github.mjs';
+import { ghRunner, graphql, GraphqlError } from './github.mjs';
 import { PRS_FILE, readPrs } from './store.mjs';
+import { count } from './volume.mjs';
 
 const FILES = 100;
 const BATCH = 20;
 
-const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+const QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       additions deletions changedFiles
       commits { totalCount }
-      files(first: ${FILES}) { nodes { path additions deletions } }
+      files(first: ${FILES}, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path additions deletions }
+      }
     }
   }
 }`;
@@ -34,39 +39,39 @@ const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
 /** A PR GitHub answered with an error for; other PRs can still be read. */
 class VolumeUnavailable extends Error {}
 
-/** The GraphQL error messages in a response body, or null when it holds none. */
-function graphqlErrors(text) {
+/** One page of a PR's volume. Throws VolumeUnavailable when GitHub answers with an error. */
+function volumePage(run, owner, name, number, after) {
+  let data;
   try {
-    const errors = JSON.parse(text)?.errors;
-    return Array.isArray(errors) && errors.length ? errors.map((e) => e.message).join('; ') : null;
-  } catch {
-    return null;
-  }
-}
-
-const count = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
-
-/** Fetch one PR's volume. Throws VolumeUnavailable when GitHub answers with an error. */
-export function fetchVolume(pr, run = ghRunner) {
-  const [owner, name] = pr.repo.split('/');
-  let text;
-  try {
-    text = run(['api', 'graphql', '-f', `query=${QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]);
+    data = graphql(run, QUERY, { owner, name, number, after });
   } catch (err) {
-    const errors = graphqlErrors(String(err.stdout ?? ''));
-    if (errors) throw new VolumeUnavailable(errors);
+    if (err instanceof GraphqlError) throw new VolumeUnavailable(err.message);
     throw err;
   }
-  const errors = graphqlErrors(text);
-  if (errors) throw new VolumeUnavailable(errors);
-  const pull = JSON.parse(text).data?.repository?.pullRequest;
+  const pull = data?.repository?.pullRequest;
   if (!pull) throw new VolumeUnavailable('GitHub returned no pull request');
+  return pull;
+}
+
+/**
+ * Fetch one PR's volume, paging through its files FILES at a time so every changed file is
+ * listed. Throws VolumeUnavailable when GitHub answers with an error.
+ */
+export function fetchVolume(pr, run = ghRunner) {
+  const [owner, name] = pr.repo.split('/');
+  const first = volumePage(run, owner, name, pr.number, null);
+  const nodes = [...(first.files?.nodes ?? [])];
+  let page = first;
+  while (page.files?.pageInfo?.hasNextPage && page.files.pageInfo.endCursor) {
+    page = volumePage(run, owner, name, pr.number, page.files.pageInfo.endCursor);
+    nodes.push(...(page.files?.nodes ?? []));
+  }
   return {
-    commits: count(pull.commits?.totalCount),
-    additions: count(pull.additions),
-    deletions: count(pull.deletions),
-    changedFiles: count(pull.changedFiles),
-    files: (pull.files?.nodes ?? [])
+    commits: count(first.commits?.totalCount),
+    additions: count(first.additions),
+    deletions: count(first.deletions),
+    changedFiles: count(first.changedFiles),
+    files: nodes
       .filter((f) => f && typeof f.path === 'string')
       .map((f) => ({ path: f.path, additions: count(f.additions), deletions: count(f.deletions) })),
   };

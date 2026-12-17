@@ -44,8 +44,8 @@ The script:
   stderr and reported without it
 - reads the volume of each stored PR that has none yet (one GitHub call per PR, so PRs stored
   before volume was collected get theirs too): commits, lines added and deleted, files changed, and
-  the first 100 files with their own line counts. A PR GitHub cannot answer for is named on stderr
-  and tried again next run
+  every changed file with its own line counts (one more call per further 100 files). A PR GitHub
+  cannot answer for is named on stderr and tried again next run
 - reads the default-branch history of each repo the user owns (forks and organisation repos left
   out) that was pushed since the last run, and keeps the user's commits that no merged PR carries:
   the direct pushes. If that read fails, the reason goes to stderr and the pushes stored before
@@ -110,8 +110,7 @@ Until a PR's channel is known it is counted as `local`.
 
 - **Volume** is supporting detail in the PR table: commits, lines added, lines deleted and files
   changed. Files matching the `lineCountExclude` globs are left out of the line and file counts.
-  GitHub lists at most the first 100 files of a PR; a file past that cannot be matched, so its
-  lines stay in.
+  Every changed file is read, page by page, so a match anywhere in a large PR is left out.
 - **Unreviewed shipping** is its own section: commits the user authored on the default branch of a
   repo they own that no merged PR carries, per week and per repo. They are not counted in merged
   PRs, channels, quality or any other PR number, and a counted PR's merge commit is never taken
