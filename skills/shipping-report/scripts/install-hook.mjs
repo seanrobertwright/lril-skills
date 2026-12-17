@@ -329,28 +329,28 @@ function installWith(env, args) {
  * do; with `--check`, whether the hook is installed). Returns the exit code: 0 done, 1 failure,
  * `usageExit` for a bad command line.
  */
-export function runInstaller(argv, env, { out = console.log, err = console.error, usageExit = 1 } = {}) {
+export function runInstaller(argv, env, { usageExit = 1 } = {}) {
   try {
     const args = parseArgs(argv);
     if (args.check) {
       const status = hookStatus(env);
-      out(status.installed ? 'Stamp hook: installed' : `Stamp hook: not installed (${status.problems.join('; ')})`);
+      console.log(status.installed ? 'Stamp hook: installed' : `Stamp hook: not installed (${status.problems.join('; ')})`);
       return 0;
     }
     const result = installWith(env, args);
     const would = result.dryRun ? 'would ' : '';
     const label = (outcome) => (result.dryRun ? DRY_RUN_LABEL[outcome] : outcome);
     const line = (r, where) => `${label(r.outcome)}: ${where}${r.hook ? ` [${r.hook}]` : ''}${r.reason ? ` (${r.reason})` : ''}`;
-    if (result.dryRun) out('dry run: nothing has been changed');
-    out(`${would}copy the stamp to ${result.stampPath}`);
-    out(`${would}${result.setTemplateDir ? 'set' : 'keep'} init.templateDir: ${result.templateDir}`);
-    for (const r of result.template) out(line(r, `template hooks in ${result.templateDir}`));
-    out(`sweep roots: ${result.roots.join(', ')}`);
-    for (const r of result.repos) out(line(r, r.repo));
+    if (result.dryRun) console.log('dry run: nothing has been changed');
+    console.log(`${would}copy the stamp to ${result.stampPath}`);
+    console.log(`${would}${result.setTemplateDir ? 'set' : 'keep'} init.templateDir: ${result.templateDir}`);
+    for (const r of result.template) console.log(line(r, `template hooks in ${result.templateDir}`));
+    console.log(`sweep roots: ${result.roots.join(', ')}`);
+    for (const r of result.repos) console.log(line(r, r.repo));
     return 0;
   } catch (e) {
     if (!(e instanceof InstallError)) throw e;
-    err(`install-hook: ${e.message}`);
+    console.error(`install-hook: ${e.message}`);
     return e.usage ? usageExit : 1;
   }
 }
