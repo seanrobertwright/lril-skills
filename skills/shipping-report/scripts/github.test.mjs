@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { currentLogin, fetchMergedPrs, SEARCH_CAP } from './lib/github.mjs';
+
+const config = { baseline: '2026-01-01', exclude: ['acme/sandbox'], timeZone: 'UTC' };
+
+function node(repo, number, extra = {}) {
+  return {
+    number,
+    title: `PR ${number}`,
+    url: `https://github.com/${repo}/pull/${number}`,
+    createdAt: '2026-01-02T00:00:00Z',
+    mergedAt: '2026-01-03T00:00:00Z',
+    headRepository: { nameWithOwner: repo },
+    repository: { nameWithOwner: repo, isFork: false, parent: null },
+    ...extra,
+  };
+}
+
+/** A fake `gh` that answers searches from `answer(q, after)` and records every query. */
+function fakeGh(answer) {
+  const queries = [];
+  const run = (args) => {
+    const field = (name) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+    const q = field('q');
+    const after = field('after') ?? null;
+    queries.push({ q, after });
+    return JSON.stringify({ data: { search: answer(q, after) } });
+  };
+  return { run, queries };
+}
+
+const page = (nodes, issueCount = nodes.length, next = null) => ({
+  issueCount,
+  pageInfo: { hasNextPage: next !== null, endCursor: next },
+  nodes,
+});
+
+describe('fetchMergedPrs', () => {
+  it('issues one search per calendar month, padded a day each side for time zones', () => {
+    // GitHub's merged: dates are UTC; baseline and today are dates in the configured zone, so a
+    // merge on either edge can fall on the neighbouring UTC date. The analyzer trims the extra.
+    const { run, queries } = fakeGh(() => page([]));
+    fetchMergedPrs({ config, todayDate: '2026-03-10', run, login: 'me' });
+    assert.deepEqual(
+      queries.map((q) => q.q),
+      [
+        'author:me is:pr is:merged merged:2025-12-31..2025-12-31',
+        'author:me is:pr is:merged merged:2026-01-01..2026-01-31',
+        'author:me is:pr is:merged merged:2026-02-01..2026-02-28',
+        'author:me is:pr is:merged merged:2026-03-01..2026-03-11',
+      ],
+    );
+  });
+
+  it('follows pagination within a month', () => {
+    const { run } = fakeGh((q, after) =>
+      after === null ? page([node('acme/app', 1)], 2, 'c1') : page([node('acme/app', 2)], 2),
+    );
+    const { prs } = fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' });
+    assert.deepEqual(prs.map((p) => p.id), ['acme/app#1', 'acme/app#2']);
+  });
+
+  it('splits a month that exceeds the search cap', () => {
+    const { run, queries } = fakeGh((q) =>
+      q.endsWith('2026-01-01..2026-01-31') ? page([], SEARCH_CAP + 1) : page([]),
+    );
+    fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' });
+    assert.deepEqual(
+      queries.map((q) => q.q.split('merged:')[1]),
+      ['2025-12-31..2025-12-31', '2026-01-01..2026-01-31', '2026-01-01..2026-01-16', '2026-01-17..2026-01-31', '2026-02-01..2026-02-01'],
+    );
+  });
+
+  it('drops excluded repos and fork syncs, and normalises records', () => {
+    const { run } = fakeGh(() =>
+      page([
+        node('acme/app', 1),
+        node('Acme/Sandbox', 2),
+        // A PR inside a fork, head and base in the same fork.
+        node('me/upstream-fork', 3, {
+          repository: { nameWithOwner: 'me/upstream-fork', isFork: true, parent: { nameWithOwner: 'up/stream' } },
+        }),
+        // Upstream merged into the fork.
+        node('me/upstream-fork', 4, {
+          headRepository: { nameWithOwner: 'up/stream' },
+          repository: { nameWithOwner: 'me/upstream-fork', isFork: true, parent: { nameWithOwner: 'up/stream' } },
+        }),
+        // A contribution from my fork to upstream counts.
+        node('up/stream', 5, { headRepository: { nameWithOwner: 'me/upstream-fork' } }),
+        {}, // an issue node from the search, which the fragment leaves empty
+      ]),
+    );
+    const { prs, dropped } = fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' });
+    assert.deepEqual(prs.map((p) => p.id), ['acme/app#1', 'up/stream#5']);
+    assert.deepEqual(dropped, { 'excluded repo': 1, 'fork sync': 2 });
+    assert.deepEqual(prs[0], {
+      id: 'acme/app#1',
+      repo: 'acme/app',
+      number: 1,
+      title: 'PR 1',
+      url: 'https://github.com/acme/app/pull/1',
+      createdAt: '2026-01-02T00:00:00Z',
+      mergedAt: '2026-01-03T00:00:00Z',
+      headRepo: 'acme/app',
+      baseIsFork: false,
+      baseParent: null,
+    });
+  });
+
+  it('surfaces GraphQL errors', () => {
+    const run = () => JSON.stringify({ errors: [{ message: 'rate limited' }] });
+    assert.throws(() => fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' }), /rate limited/);
+  });
+});
+
+describe('currentLogin', () => {
+  it('rejects an unexpected login', () => {
+    assert.equal(currentLogin(() => 'octocat\n'), 'octocat');
+    assert.throws(() => currentLogin(() => 'not a login'), /unexpected login/);
+  });
+});
