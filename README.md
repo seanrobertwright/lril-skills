@@ -268,6 +268,8 @@ Only the first run is slow. Later runs search only from where the last one stopp
 
 Settings live in `~/.productivity/config.json`, created on the first run: the baseline date, the repos to exclude and the time zone weeks are counted in. A malformed value stops the run with a message naming the key.
 
+To answer "did Archon help?", the dashboard compares every channel over the same weeks: the whole weeks since Archon was adopted. Dated events in `~/.productivity/events.yaml` (seeded with Archon adoption and an undated Software Factory entry) appear as markers on every chart. The Software Factory has its own channel, which reads "no runs yet" until an Archon run matches the factory matcher in `config.json`. A limitations section says what the numbers cannot tell.
+
 **Use it when:** you want an honest weekly count of what you shipped.
 
 ---
