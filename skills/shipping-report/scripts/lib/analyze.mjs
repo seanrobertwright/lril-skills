@@ -16,12 +16,17 @@
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
  *                channel, inferredFrom, confidence,
- *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
+ *                revertedBy, followUps, reviewRounds, failedChecks,
+ *                volume: { commits, additions, deletions, files, excludedFiles } | null }],  // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
+ *     lineCounts: { exclude: [glob], measuredPrs },   // the globs in effect; PRs with a volume
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
+ *     pushes: { total, weeks, repos, recent, dropped },   // direct pushes, see pushes.mjs
  *   }
  *
- * Quality signals and their rates are defined in quality.mjs.
+ * Quality signals and their rates are defined in quality.mjs. Volume, with files matching the
+ * config's `lineCountExclude` globs left out of line and file counts, is defined in volume.mjs.
+ * Direct pushes (`pushes` in, unreviewed shipping) feed only `pushes` out and no PR metric.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
