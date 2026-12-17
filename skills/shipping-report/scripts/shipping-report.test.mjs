@@ -41,10 +41,29 @@ function cliEnv(dir) {
   return { ...env, SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir };
 }
 
-function fakeGh(calls = [], revertCommits = []) {
+function fakeGh(calls = [], revertCommits = [], pushes = []) {
   return (args) => {
     calls.push(args);
     if (args[0] === 'api' && args[1] === 'user') return 'me\n';
+    const query = args.find((a) => a.startsWith('query=')) ?? '';
+    if (query.includes('repositories(')) {
+      const nodes = [{ nameWithOwner: 'me/dotfiles', pushedAt: '2026-03-10T00:00:00Z', defaultBranchRef: { name: 'main' } }];
+      return JSON.stringify({ data: { viewer: { id: 'U_me', repositories: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } });
+    }
+    if (query.includes('history(')) {
+      const history = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: pushes };
+      return JSON.stringify({ data: { repository: { defaultBranchRef: { name: 'main', target: { history } } } } });
+    }
+    if (query.includes('changedFiles')) {
+      const pullRequest = {
+        additions: 900,
+        deletions: 100,
+        changedFiles: 2,
+        commits: { totalCount: 4 },
+        files: { nodes: [{ path: 'a.js', additions: 50, deletions: 20 }, { path: 'yarn.lock', additions: 850, deletions: 80 }] },
+      };
+      return JSON.stringify({ data: { repository: { pullRequest } } });
+    }
     if (args.includes('search/commits')) {
       return JSON.stringify({ total_count: revertCommits.length, incomplete_results: false, items: revertCommits });
     }
@@ -176,7 +195,7 @@ describe('main', () => {
       assert.equal(first.model.quality.totals.reviewRoundsPerPr, 1);
       assert.ok(fs.readFileSync(first.htmlPath, 'utf8').includes('<h2>Quality</h2>'));
       assert.match(first.summary, /- Quality: 0% reverted/);
-      const detailCalls = () => calls.filter((a) => a.some((x) => x.startsWith('number='))).length;
+      const detailCalls = () => calls.filter((a) => a.some((x) => x.startsWith('number=')) && !a.some((x) => x.includes('changedFiles'))).length;
       assert.equal(detailCalls(), 1);
       main([], opts);
       assert.equal(detailCalls(), 1);
@@ -198,6 +217,37 @@ describe('main', () => {
       assert.match(offline.summary, /- Quality: 100% reverted/);
     }));
 
+  it('reports PR volume without lockfiles, and direct pushes apart from every PR number', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const pushes = [
+        {
+          oid: 'beef01',
+          committedDate: '2026-03-10T09:00:00Z',
+          messageHeadline: 'tweak <prompt>',
+          url: 'https://github.com/me/dotfiles/commit/beef01',
+          associatedPullRequests: { nodes: [] },
+        },
+      ];
+      const calls = [];
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects: path.join(dir, 'no-projects'), run: fakeGh(calls, [], pushes), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
+      const result = main([], opts);
+      assert.deepEqual(result.model.prs[0].volume, { commits: 4, additions: 50, deletions: 20, files: 1, excludedFiles: 1 });
+      assert.equal(result.model.totals.mergedPrs, 1);
+      assert.equal(result.model.pushes.total, 1);
+      const html = fs.readFileSync(result.htmlPath, 'utf8');
+      assert.ok(html.includes('<td class="n">4</td><td class="n">+50</td><td class="n">−20</td><td class="n">1</td>'));
+      assert.ok(html.includes('<h2>Unreviewed shipping</h2>'));
+      assert.ok(html.includes('tweak &lt;prompt&gt;</a>'));
+      assert.match(result.summary, /Unreviewed shipping \(direct pushes to a default branch, in no PR number\): \*\*1\*\* commits in 1 repo/);
+
+      const volumeCalls = () => calls.filter((a) => a.some((x) => x.includes('changedFiles'))).length;
+      assert.equal(volumeCalls(), 1);
+      const offline = main(['--offline'], opts);
+      assert.equal(offline.model.pushes.total, 1, 'stored pushes are reported offline');
+      assert.equal(volumeCalls(), 1, 'offline reads nothing from GitHub');
+    }));
+
   it('creates the default config on first run', () =>
     withHome((dir) => {
       const logs = [];
@@ -217,6 +267,15 @@ describe('command line', () => {
       });
       assert.equal(res.status, 2);
       assert.match(res.stderr, /baseline: "2026-02-30" is not a real date/);
+      assert.ok(!fs.existsSync(path.join(dir, 'reports')));
+    }));
+
+  it('stops on an invalid line-count glob, naming the entry', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC', lineCountExclude: ['*.lock', 'gen/[x'] });
+      const res = spawnSync(process.execPath, [SCRIPT, '--offline'], { env: cliEnv(dir), encoding: 'utf8' });
+      assert.equal(res.status, 2);
+      assert.match(res.stderr, /lineCountExclude\[1\]: "gen\/\[x" is not a valid glob \(unclosed "\["\)/);
       assert.ok(!fs.existsSync(path.join(dir, 'reports')));
     }));
 
