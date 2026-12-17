@@ -151,3 +151,53 @@ describe('analyze: churn', () => {
     assert.equal(byNumber(model, 2).failedChecks, null);
   });
 });
+
+describe('analyze: quality rates', () => {
+  it('gives revert, follow-up and churn rates per week and per channel', () => {
+    const prs = [
+      pr('2026-03-03', { number: 1, channel: 'archon', quality: quality({ files: ['a.js'], reviews: [{ author: 'x', state: 'COMMENTED', submittedAt: '2026-03-03T11:30:00Z' }] }) }),
+      pr('2026-03-04', { number: 2, channel: 'archon', quality: quality({ files: ['b.js'], failedChecks: [{ name: 't', conclusion: 'FAILURE', completedAt: '2026-03-04T11:30:00Z' }] }) }),
+      pr('2026-03-05', { number: 3, quality: quality({ files: ['c.js'] }) }), // no channel yet: local
+      pr('2026-03-10', { number: 4, channel: 'terminal', title: 'fix: a', quality: quality({ files: ['a.js'] }) }),
+      pr('2026-03-11', { number: 5, channel: 'terminal', title: 'Revert "b"', quality: quality({ body: 'Reverts #2' }) }),
+      pr('2026-03-12', { number: 6, channel: 'nonsense' }), // unknown channel, no detail
+    ];
+    const model = analyze({ config, todayDate: '2026-03-15', prs });
+    const rates = (r) => ({
+      merged: r.merged,
+      reverted: r.reverted,
+      followedUp: r.followedUp,
+      revertRate: r.revertRate,
+      followUpRate: r.followUpRate,
+      detailed: r.detailed,
+      reviewRoundsPerPr: r.reviewRoundsPerPr,
+      failedChecksPerPr: r.failedChecksPerPr,
+    });
+    assert.deepEqual(model.quality.weeks.map((w) => ({ week: w.week, ...rates(w) })), [
+      { week: '2026-W10', merged: 3, reverted: 1, followedUp: 1, revertRate: 1 / 3, followUpRate: 1 / 3, detailed: 3, reviewRoundsPerPr: 1 / 3, failedChecksPerPr: 1 / 3 },
+      { week: '2026-W11', merged: 3, reverted: 0, followedUp: 0, revertRate: 0, followUpRate: 0, detailed: 2, reviewRoundsPerPr: 0, failedChecksPerPr: 0 },
+    ]);
+    assert.deepEqual(model.quality.channels.map((c) => ({ channel: c.channel, ...rates(c) })), [
+      { channel: 'archon', merged: 2, reverted: 1, followedUp: 1, revertRate: 0.5, followUpRate: 0.5, detailed: 2, reviewRoundsPerPr: 0.5, failedChecksPerPr: 0.5 },
+      { channel: 'terminal', merged: 2, reverted: 0, followedUp: 0, revertRate: 0, followUpRate: 0, detailed: 2, reviewRoundsPerPr: 0, failedChecksPerPr: 0 },
+      { channel: 'local', merged: 2, reverted: 0, followedUp: 0, revertRate: 0, followUpRate: 0, detailed: 1, reviewRoundsPerPr: 0, failedChecksPerPr: 0 },
+    ]);
+    assert.equal(model.quality.totals.merged, 6);
+    assert.equal(model.quality.totals.reverted, 1);
+    assert.equal(model.quality.followUpDays, 14);
+    assert.deepEqual(model.prs.map((p) => p.channel), ['local', 'terminal', 'terminal', 'local', 'archon', 'archon']);
+  });
+
+  it('gives null rates for a week with no merged PRs', () => {
+    const model = analyze({ config, todayDate: '2026-03-15', prs: [pr('2026-03-12', { number: 1 })] });
+    const empty = model.quality.weeks.find((w) => w.week === '2026-W10');
+    assert.equal(empty, undefined); // range starts at the first merge
+    const model2 = analyze({ config, todayDate: '2026-03-15', prs: [pr('2026-03-03', { number: 1 }), pr('2026-03-04', { number: 2 })] });
+    const w11 = model2.quality.weeks.find((w) => w.week === '2026-W11');
+    assert.equal(w11.merged, 0);
+    assert.equal(w11.revertRate, null);
+    assert.equal(w11.followUpRate, null);
+    assert.equal(w11.reviewRoundsPerPr, null);
+    assert.equal(model2.quality.weeks[0].reviewRoundsPerPr, null); // no detail fetched for either PR
+  });
+});

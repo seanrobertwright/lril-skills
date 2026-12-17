@@ -16,11 +16,22 @@
  *   (bots such as Copilot count; pending drafts do not). Failed checks are CI check runs on the
  *   PR's commits that completed before the merge with a failing conclusion. Both are null for a
  *   PR without a `quality` record, because nothing was fetched for it.
+ *
+ * Rates (qualityRates) are per merged PR: revertRate and followUpRate over every merged PR,
+ * reviewRoundsPerPr and failedChecksPerPr over the `detailed` PRs that have a quality record.
+ * A rate with no PRs under it is null. PRs are grouped by the week they merged and by channel;
+ * a PR whose `channel` is not one of CHANNELS counts as `local` until its channel is known.
  */
 
 import { addDays, parseTimestamp } from './dates.mjs';
 
 export const FOLLOW_UP_DAYS = 14;
+export const CHANNELS = ['factory', 'archon', 'cloud', 'quay', 'terminal', 'local'];
+
+/** The channel a stored PR is reported under. */
+export function channelOf(pr) {
+  return CHANNELS.includes(pr.channel) ? pr.channel : 'local';
+}
 
 const REVERT_TITLE = /^\s*revert\b/i;
 const REVERT_COMMIT = /\bthis reverts commit\b/i;
@@ -112,4 +123,43 @@ export function qualityFlags(counted) {
     flags.set(pr.id, { revertedBy, followUps, reviewRounds: reviewRounds(pr), failedChecks: failedChecks(pr) });
   }
   return flags;
+}
+
+function ratio(part, whole) {
+  return whole === 0 ? null : part / whole;
+}
+
+function rates(rows) {
+  const detailed = rows.filter((r) => r.reviewRounds !== null);
+  const reverted = rows.filter((r) => r.revertedBy.length > 0).length;
+  const followedUp = rows.filter((r) => r.followUps.length > 0).length;
+  const reviewRounds = detailed.reduce((sum, r) => sum + r.reviewRounds, 0);
+  const failedChecks = detailed.reduce((sum, r) => sum + r.failedChecks, 0);
+  return {
+    merged: rows.length,
+    reverted,
+    followedUp,
+    revertRate: ratio(reverted, rows.length),
+    followUpRate: ratio(followedUp, rows.length),
+    detailed: detailed.length,
+    reviewRounds,
+    failedChecks,
+    reviewRoundsPerPr: ratio(reviewRounds, detailed.length),
+    failedChecksPerPr: ratio(failedChecks, detailed.length),
+  };
+}
+
+/**
+ * Quality rates over report rows (each with week, channel and the qualityFlags fields), for every
+ * week in `weeks` (oldest first) and for every channel that has a PR, in CHANNELS order.
+ */
+export function qualityRates(rows, weeks) {
+  return {
+    followUpDays: FOLLOW_UP_DAYS,
+    totals: rates(rows),
+    weeks: weeks.map(({ week, start }) => ({ week, start, ...rates(rows.filter((r) => r.week === week)) })),
+    channels: CHANNELS.map((channel) => ({ channel, ...rates(rows.filter((r) => r.channel === channel)) })).filter(
+      (c) => c.merged > 0,
+    ),
+  };
 }

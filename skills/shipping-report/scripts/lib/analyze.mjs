@@ -8,8 +8,12 @@
  *     totals: { mergedPrs, medianPrTimeHours, weeks, dropped: { 'excluded repo', 'fork sync',
  *               'bad timestamp', 'outside range' } },
  *     weeks:  [{ week, start, merged, medianPrTimeHours }],   // every ISO week in range, oldest first
- *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours }],  // newest first
+ *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours, channel,
+ *               revertedBy, followUps, reviewRounds, failedChecks }],  // newest first
+ *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *   }
+ *
+ * Quality signals and their rates are defined in quality.mjs.
  *
  * PR time is PR opened to PR merged, in hours. Weeks are ISO weeks of the merge's wall-clock date
  * in the configured time zone.
@@ -17,7 +21,7 @@
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
-import { qualityFlags } from './quality.mjs';
+import { channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
 export function median(values) {
   if (values.length === 0) return null;
@@ -59,6 +63,7 @@ export function analyze({ prs, config, todayDate }) {
       mergedDate,
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
+      channel: channelOf(pr),
       quality: pr.quality ?? null,
     });
   }
@@ -82,6 +87,8 @@ export function analyze({ prs, config, todayDate }) {
           return { week, start: weekStart(week), merged: times.length, medianPrTimeHours: median(times) };
         });
 
+  const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
+
   return {
     range: { from, to: todayDate, timeZone },
     totals: {
@@ -91,6 +98,7 @@ export function analyze({ prs, config, todayDate }) {
       dropped,
     },
     weeks,
-    prs: counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) })),
+    prs: rows,
+    quality: qualityRates(rows, weeks),
   };
 }
