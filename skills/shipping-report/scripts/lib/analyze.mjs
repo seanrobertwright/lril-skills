@@ -19,9 +19,11 @@
  *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
+ *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
  *   }
  *
- * Quality signals and their rates are defined in quality.mjs.
+ * Quality signals and their rates are defined in quality.mjs. Hands-on hours, leverage and cost
+ * are defined in effort.mjs; `sessions` is the transcript reader's readTranscriptActivity output.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
@@ -331,6 +333,6 @@ export function analyze({
     },
     prs: rows,
     quality: qualityRates(rows, weeks),
-    effort: effortOf({ sessions, config, todayDate }),
+    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
   };
 }
