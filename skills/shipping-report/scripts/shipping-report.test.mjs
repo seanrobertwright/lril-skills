@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 import { main } from './shipping-report.mjs';
 import { parseTimestamp } from './lib/dates.mjs';
+import { ArchonUnavailable } from './lib/archon.mjs';
 import { readPrs } from './lib/store.mjs';
+import { startupEnv } from './test-support.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./shipping-report.mjs', import.meta.url));
 
@@ -23,6 +25,20 @@ function withHome(fn) {
 
 function writeConfig(dir, config) {
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
+}
+
+/** An archon that has no runs, so a test never reads the real Archon history. */
+const noArchon = () => JSON.stringify({ runs: [], total: 0 });
+
+/**
+ * The environment for spawning the script: no PATH, so the real `archon` is never found, and
+ * CLAUDE_CONFIG_DIR in the temporary folder, so real transcripts are never read.
+ */
+function cliEnv(dir) {
+  const env = startupEnv();
+  delete env.PATH;
+  delete env.Path;
+  return { ...env, SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir };
 }
 
 function fakeGh(calls = [], revertCommits = []) {
@@ -52,6 +68,7 @@ function fakeGh(calls = [], revertCommits = []) {
             url: 'https://github.com/acme/app/pull/7',
             createdAt: '2026-03-02T00:00:00Z',
             mergedAt: '2026-03-02T04:00:00Z',
+            headRefName: 'feat/issue-3',
             headRepository: { nameWithOwner: 'acme/app' },
             repository: { nameWithOwner: 'acme/app', isFork: false, parent: null },
             closingIssuesReferences: {
@@ -79,8 +96,9 @@ describe('main', () => {
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
       const result = main([], {
-        env: { SHIPPING_REPORT_HOME: dir },
+        env: { SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir },
         run: fakeGh(),
+        archon: noArchon,
         nowMs: parseTimestamp('2026-03-15T12:00:00Z'),
         log: () => {},
       });
@@ -94,11 +112,65 @@ describe('main', () => {
       assert.ok(html.includes('<a href="https://github.com/acme/app/issues/3" rel="noopener noreferrer">acme/app#3</a>'));
     }));
 
+  it('infers channels from Archon runs and reports the Archon match rate', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const archonArgs = [];
+      const archon = (args) => {
+        archonArgs.push(args);
+        return JSON.stringify({
+          runs: [
+            {
+              id: 'r1',
+              workflow_name: 'octo/lril-sdlc:implement',
+              codebase_name: 'acme/app',
+              status: 'completed',
+              outcome: 'succeeded',
+              user_message: 'Implement GitHub issue #3 (thing).',
+              metadata: { inputs: { pr: 'true', ticket: '' } },
+              started_at: '2026-03-01T20:00:00.000Z',
+              completed_at: '2026-03-01T21:00:00.000Z',
+            },
+          ],
+          total: 1,
+        });
+      };
+      const result = main([], {
+        env: { SHIPPING_REPORT_HOME: dir },
+        run: fakeGh(),
+        archon,
+        projects: path.join(dir, 'no-projects'),
+        nowMs: parseTimestamp('2026-03-15T12:00:00Z'),
+        log: () => {},
+      });
+      assert.equal(archonArgs.length, 1);
+      assert.equal(result.model.prs[0].channel, 'archon');
+      assert.deepEqual(result.model.archon.matchRate.total, { completedRuns: 1, matchedRuns: 1, rate: 1 });
+      assert.match(fs.readFileSync(result.htmlPath, 'utf8'), /Archon match rate/);
+    }));
+
+  it('still reports when Archon cannot be read, and says why', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const logs = [];
+      const result = main(['--offline'], {
+        env: { SHIPPING_REPORT_HOME: dir },
+        archon: () => {
+          throw new ArchonUnavailable('the archon command is not installed');
+        },
+        projects: path.join(dir, 'no-projects'),
+        nowMs: parseTimestamp('2026-03-15T12:00:00Z'),
+        log: (m) => logs.push(m),
+      });
+      assert.equal(result.model.archon.available, false);
+      assert.ok(logs.some((m) => /Archon runs not read: the archon command is not installed/.test(m)));
+    }));
+
   it('stores quality detail once and reports it', () =>
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
       const calls = [];
-      const opts = { env: { SHIPPING_REPORT_HOME: dir }, run: fakeGh(calls), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects: path.join(dir, 'no-projects'), run: fakeGh(calls), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
       const first = main([], opts);
       assert.equal(readPrs(dir)[0].quality.files[0], 'a.js');
       assert.equal(first.model.quality.totals.reviewRoundsPerPr, 1);
@@ -118,7 +190,7 @@ describe('main', () => {
         repository: { full_name: 'acme/app' },
         commit: { message: 'Revert "bold (#7)"\n\nThis reverts commit 1234567.', committer: { date: '2026-03-03T00:00:00Z' } },
       };
-      const opts = { env: { SHIPPING_REPORT_HOME: dir }, run: fakeGh([], [revert]), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects: path.join(dir, 'no-projects'), run: fakeGh([], [revert]), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
       const online = main([], opts);
       assert.deepEqual(online.model.prs[0].revertedBy, ['acme/app@feed123']);
       const offline = main(['--offline'], opts);
@@ -129,7 +201,7 @@ describe('main', () => {
   it('creates the default config on first run', () =>
     withHome((dir) => {
       const logs = [];
-      main(['--offline'], { env: { SHIPPING_REPORT_HOME: dir }, log: (m) => logs.push(m) });
+      main(['--offline'], { env: { SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir }, archon: noArchon, log: (m) => logs.push(m) });
       assert.ok(fs.existsSync(path.join(dir, 'config.json')));
       assert.match(logs[0], /^Created .*config\.json with default settings\.$/);
     }));
@@ -140,7 +212,7 @@ describe('command line', () => {
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-02-30', exclude: [], timeZone: 'UTC' });
       const res = spawnSync(process.execPath, [SCRIPT, '--offline'], {
-        env: { ...process.env, SHIPPING_REPORT_HOME: dir },
+        env: cliEnv(dir),
         encoding: 'utf8',
       });
       assert.equal(res.status, 2);
@@ -151,7 +223,7 @@ describe('command line', () => {
   it('rejects an unknown argument', () =>
     withHome((dir) => {
       const res = spawnSync(process.execPath, [SCRIPT, '--nope'], {
-        env: { ...process.env, SHIPPING_REPORT_HOME: dir },
+        env: cliEnv(dir),
         encoding: 'utf8',
       });
       assert.equal(res.status, 2);
@@ -162,7 +234,7 @@ describe('command line', () => {
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-01-01', exclude: [], timeZone: 'UTC' });
       const res = spawnSync(process.execPath, [SCRIPT, '--offline'], {
-        env: { ...process.env, SHIPPING_REPORT_HOME: dir },
+        env: cliEnv(dir),
         encoding: 'utf8',
       });
       assert.equal(res.status, 0, res.stderr);

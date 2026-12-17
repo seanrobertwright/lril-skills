@@ -9,9 +9,10 @@
  *
  * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
  * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
- * what is new), and one dashboard per run in reports/. The chat summary goes to stdout; progress
- * goes to stderr.
- * Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
+ * what is new), and one dashboard per run in reports/. Archon's run history (`archon workflow
+ * runs`, run from the current folder) and Claude Code sessions in Archon worktrees are read fresh
+ * on every run, offline included, to infer each PR's channel. The chat summary goes to stdout;
+ * progress goes to stderr. Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
 import fs from 'node:fs';
@@ -19,6 +20,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { analyze } from './lib/analyze.mjs';
+import { ArchonUnavailable, archonRunner, readArchonRuns } from './lib/archon.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
 import { collect } from './lib/collect.mjs';
@@ -26,6 +28,7 @@ import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.
 import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
 import { readPrs, readRevertCommits } from './lib/store.mjs';
+import { projectsDir, readArchonTranscripts } from './lib/transcripts.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline]';
 
@@ -38,8 +41,32 @@ export function parseArgs(argv) {
   return opts;
 }
 
-/** One full run. `run` is the gh runner and `nowMs` the clock, both injectable for tests. */
-export function main(argv, { env = process.env, run = ghRunner, nowMs = Date.now(), log = (m) => process.stderr.write(`${m}\n`) } = {}) {
+/** Archon's runs, or the reason they could not be read. A missing Archon does not stop the run. */
+function archonHistory(archon, log) {
+  try {
+    return { archonRuns: readArchonRuns({ run: archon }), archonProblem: null };
+  } catch (err) {
+    if (!(err instanceof ArchonUnavailable)) throw err;
+    log(`Archon runs not read: ${err.message}. Channels are inferred without them.`);
+    return { archonRuns: [], archonProblem: err.message };
+  }
+}
+
+/**
+ * One full run. Injectable for tests: `run` (the gh runner), `archon` (the archon runner),
+ * `projects` (the Claude Code projects folder) and `nowMs` (the clock).
+ */
+export function main(
+  argv,
+  {
+    env = process.env,
+    run = ghRunner,
+    archon = archonRunner(process.cwd()),
+    projects = projectsDir(env),
+    nowMs = Date.now(),
+    log = (m) => process.stderr.write(`${m}\n`),
+  } = {},
+) {
   const opts = parseArgs(argv);
   const dir = dataDir(env);
   const { config, file, created } = loadConfig(dir);
@@ -69,7 +96,11 @@ export function main(argv, { env = process.env, run = ghRunner, nowMs = Date.now
     log(`Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored.`);
   }
 
-  const model = analyze({ prs: readPrs(dir), commits: readRevertCommits(dir), config, todayDate });
+  log('Reading Archon runs and Claude Code sessions in Archon worktrees...');
+  const { archonRuns, archonProblem } = archonHistory(archon, log);
+  const transcripts = readArchonTranscripts(projects);
+
+  const model = analyze({ prs: readPrs(dir), commits: readRevertCommits(dir), config, todayDate, archonRuns, archonProblem, transcripts });
   const reports = path.join(dir, 'reports');
   fs.mkdirSync(reports, { recursive: true });
   const htmlPath = path.join(reports, `shipping-report-${fileStamp(nowMs)}.html`);

@@ -9,6 +9,7 @@
 
 import crypto from 'node:crypto';
 
+import { CHANNELS } from './analyze.mjs';
 import { RATE_FIELDS } from './quality.mjs';
 
 export const TABLE_LIMIT = 100;
@@ -35,17 +36,33 @@ export function safeHref(url) {
   return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
 }
 
+/**
+ * How each channel reads on the dashboard: its label and its colour. Every label on the page comes
+ * from here. `local` is inferred terminal-or-Quay work.
+ */
+const CHANNEL_STYLE = {
+  factory: { label: 'factory', color: '#8250df' },
+  archon: { label: 'archon', color: '#2f6fdb' },
+  cloud: { label: 'cloud', color: '#1a7f37' },
+  quay: { label: 'quay', color: '#bf8700' },
+  terminal: { label: 'terminal', color: '#cf222e' },
+  local: { label: 'local (terminal or Quay)', color: '#8c959f' },
+};
+
+/** The dashboard label for a channel, or the raw key for one the table doesn't know. */
+function channelLabel(channel) {
+  return Object.hasOwn(CHANNEL_STYLE, channel) ? CHANNEL_STYLE[channel].label : String(channel ?? '');
+}
+
+export function formatPercent(rate) {
+  return rate === null || rate === undefined ? '—' : `${Math.round(rate * 100)}%`;
+}
+
 export function formatHours(hours) {
   if (hours === null || hours === undefined) return '—';
   if (hours < 1) return `${Math.round(hours * 60)} min`;
   if (hours < 48) return `${hours.toFixed(1)} h`;
   return `${(hours / 24).toFixed(1)} d`;
-}
-
-/** A share as a whole percentage, or a dash when there was nothing to rate. */
-export function formatPercent(rate) {
-  if (rate === null || rate === undefined) return '—';
-  return `${Math.round(rate * 100)}%`;
 }
 
 /** A per-PR average to one decimal place, or a dash when there was nothing to average. */
@@ -103,6 +120,13 @@ export function validateModel(model) {
         problems.push(`weeks[${i}]: needs week and a non-negative integer merged`);
       }
     });
+  if (Array.isArray(model.weeks))
+    model.weeks.forEach((w, i) => {
+      if (!w.byChannel || typeof w.byChannel !== 'object') problems.push(`weeks[${i}]: needs byChannel`);
+    });
+  if (!model.archon || !model.archon.matchRate || !Array.isArray(model.archon.matchRate.repos)) {
+    problems.push('archon: needs matchRate with a repos list');
+  }
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
   problems.push(...qualityProblems(model.quality));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
@@ -116,17 +140,21 @@ function niceMax(value) {
   return 10 * pow;
 }
 
-/** A bar chart over the weekly series. `pick(week)` gives the bar value (null for no bar). */
-export function barChartSvg({ weeks, pick, label, describe, format = String }) {
+/**
+ * The frame every weekly chart shares: grid lines with value ticks, month labels and the x axis.
+ * `bars(week, i, { x, barW, baseline, scale })` returns the SVG for one week's bars, where
+ * `baseline` is the y of the x axis and `scale(v)` is the height in pixels of a bar worth `v`.
+ */
+function weeklyChartSvg({ weeks, max, label, format = String, bars }) {
   const width = 960;
   const height = 240;
   const pad = { top: 16, right: 12, bottom: 36, left: 48 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
-  const values = weeks.map(pick);
-  const max = niceMax(Math.max(0, ...values.filter((v) => v !== null)));
+  const baseline = pad.top + plotH;
   const slot = weeks.length ? plotW / weeks.length : plotW;
   const barW = Math.max(1, slot * 0.8);
+  const scale = (v) => (plotH * v) / max;
   const out = [];
 
   out.push(
@@ -134,20 +162,14 @@ export function barChartSvg({ weeks, pick, label, describe, format = String }) {
   );
   for (let i = 0; i <= 4; i += 1) {
     const v = (max * i) / 4;
-    const y = pad.top + plotH - (plotH * i) / 4;
+    const y = baseline - (plotH * i) / 4;
     out.push(`<line class="grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/>`);
     out.push(`<text class="tick" x="${pad.left - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end">${esc(format(v))}</text>`);
   }
   let lastMonth = null;
   weeks.forEach((w, i) => {
     const x = pad.left + i * slot + (slot - barW) / 2;
-    const v = values[i];
-    if (v !== null && v > 0) {
-      const h = (plotH * v) / max;
-      out.push(
-        `<rect class="bar" x="${x.toFixed(1)}" y="${(pad.top + plotH - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(describe(w))}</title></rect>`,
-      );
-    }
+    out.push(bars(w, i, { x, barW, baseline, scale }));
     const month = w.start.slice(0, 7);
     if (month !== lastMonth) {
       lastMonth = month;
@@ -156,10 +178,88 @@ export function barChartSvg({ weeks, pick, label, describe, format = String }) {
       out.push(`<text class="tick" x="${(pad.left + i * slot).toFixed(1)}" y="${height - pad.bottom + 18}">${esc(text)}</text>`);
     }
   });
-  out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${pad.top + plotH}" y2="${pad.top + plotH}"/>`);
+  out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${baseline}" y2="${baseline}"/>`);
   out.push('</svg>');
   return out.join('');
 }
+
+function barRect({ cls, x, y, barW, h, title }) {
+  return `<rect class="${cls}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(title)}</title></rect>`;
+}
+
+/** A bar chart over the weekly series. `pick(week)` gives the bar value (null for no bar). */
+export function barChartSvg({ weeks, pick, label, describe, format = String }) {
+  const values = weeks.map(pick);
+  const max = niceMax(Math.max(0, ...values.filter((v) => v !== null)));
+  return weeklyChartSvg({
+    weeks,
+    max,
+    label,
+    format,
+    bars: (w, i, { x, barW, baseline, scale }) => {
+      const v = values[i];
+      if (v === null || v <= 0) return '';
+      const h = scale(v);
+      return barRect({ cls: 'bar', x, y: baseline - h, barW, h, title: describe(w) });
+    },
+  });
+}
+
+/** Channels with at least one PR in the range, highest priority first. */
+function channelsPresent(model) {
+  return CHANNELS.filter((c) => (model.totals.byChannel?.[c] ?? 0) > 0);
+}
+
+/** A stacked bar chart: one bar per week, one segment per channel in `channels`. */
+export function channelChartSvg({ weeks, channels, label }) {
+  const max = niceMax(Math.max(0, ...weeks.map((w) => w.merged)));
+  return weeklyChartSvg({
+    weeks,
+    max,
+    label,
+    bars: (w, _i, { x, barW, baseline, scale }) => {
+      let base = baseline;
+      const out = [];
+      for (const channel of channels) {
+        const n = w.byChannel?.[channel] ?? 0;
+        if (n <= 0) continue;
+        const h = scale(n);
+        base -= h;
+        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)}`;
+        out.push(barRect({ cls: `bar ch-${channel}`, x, y: base, barW, h, title }));
+      }
+      return out.join('');
+    },
+  });
+}
+
+function legend(channels) {
+  const items = channels.map((c) => `<li><span class="sw ch-${c}"></span>${esc(channelLabel(c))}</li>`);
+  return `<ul class="legend">${items.join('')}</ul>`;
+}
+
+function matchRateSection(archon) {
+  const intro =
+    '<p class="note">The share of completed Archon implement runs matched to a merged PR, by the run\'s repo and ticket. ' +
+    'A low rate means the Archon numbers rest on few confirmed matches.</p>';
+  if (!archon.available) {
+    return `${intro}<p class="note">Archon runs could not be read (${esc(archon.problem)}), so no PR was matched to an Archon run.</p>`;
+  }
+  const { repos, total } = archon.matchRate;
+  if (repos.length === 0) return `${intro}<p class="note">No completed Archon implement runs in this range.</p>`;
+  const row = (r) =>
+    `<td class="n">${esc(r.completedRuns)}</td><td class="n">${esc(r.matchedRuns)}</td><td class="n">${esc(formatPercent(r.rate))}</td>`;
+  const rows = repos.map((r) => `<tr><td>${esc(r.repo)}</td>${row(r)}</tr>`).join('');
+  return (
+    `${intro}<table><thead><tr><th scope="col">Repo</th><th scope="col">Completed implement runs</th>` +
+    `<th scope="col">Matched to a merged PR</th><th scope="col">Match rate</th></tr></thead>` +
+    `<tbody>${rows}</tbody><tfoot><tr><th scope="row">All repos</th>${row(total)}</tr></tfoot></table>`
+  );
+}
+
+const CHANNEL_CSS = Object.entries(CHANNEL_STYLE)
+  .map(([c, { color }]) => `.chart .ch-${c}, .legend .ch-${c} { fill: ${color}; background: ${color}; }`)
+  .join('\n');
 
 const CSS = `
 :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --bg: #ffffff; --card: #f6f8fa; --line: #d1d9e0; --bar: #2f6fdb; }
@@ -184,6 +284,9 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line
 td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 a { color: var(--bar); }
 .note { color: var(--muted); font-size: 13px; }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 16px; padding: 0; margin: 4px 0 8px; font-size: 13px; }
+.legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+${CHANNEL_CSS}
 .tag { color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .tag.warn { color: #b35900; border-color: #b35900; }
 `;
@@ -206,7 +309,8 @@ function issuesCell(pr) {
 }
 
 function prRow(pr) {
-  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
+  const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
+  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
 }
 
 function rateCells(r) {
@@ -258,6 +362,9 @@ export function renderHtml(model) {
     describe: (w) => `Week of ${w.start} (${w.week}): median PR time ${formatHours(w.medianPrTimeHours)}`,
     format: (v) => `${Math.round(v)} h`,
   });
+  const channels = channelsPresent(model);
+  const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel' });
+  const channelHeads = channels.map((c) => `<th scope="col">${esc(channelLabel(c))}</th>`).join('');
   const shareChart = barChartSvg({
     weeks,
     pick: (w) => (w.issueClosingShare === null || w.issueClosingShare === undefined ? null : w.issueClosingShare * 100),
@@ -270,7 +377,9 @@ export function renderHtml(model) {
     .reverse()
     .map(
       (w) =>
-        `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td><td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
+        `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td>` +
+        channels.map((c) => `<td class="n">${esc(w.byChannel[c])}</td>`).join('') +
+        `<td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
     )
     .join('');
   const shown = prs.slice(0, TABLE_LIMIT);
@@ -300,6 +409,12 @@ export function renderHtml(model) {
 </div>
 <h2>Merged PRs per week</h2>
 ${mergedChart}
+<h2>Merged PRs per week by channel</h2>
+${legend(channels)}
+${channelChart}
+<p class="note">Every channel here is inferred from past evidence: an Archon run on the PR's ticket, a Claude Code session in an Archon worktree on its branch, or a claude.ai/code session trailer (cloud). Anything else is local, terminal or Quay, which past work cannot tell apart.</p>
+<h2>Archon match rate</h2>
+${matchRateSection(model.archon)}
 <h2>Median PR time per week</h2>
 ${timeChart}
 <h2>Issue-closing share per week</h2>
@@ -307,12 +422,12 @@ ${timeChart}
 ${shareChart}
 <details>
 <summary>Weekly numbers</summary>
-<table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th><th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
+<table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
 ${qualitySection(model.quality)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
-<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
+<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
 <p class="note">${dropped ? `Left out of every number: ${esc(dropped)}.` : 'Nothing was left out.'}</p>
 </main>
 </body>
@@ -333,6 +448,17 @@ export function renderMarkdown(model, htmlPath) {
     `- Median lead time, issue opened to merged: **${formatHours(totals.medianLeadTimeHours)}**`,
     `- Issue-closing PRs: **${totals.issueClosingPrs}**; no issue: **${totals.noIssuePrs}**; closed issue later reopened: **${totals.reopenedPrs}**`,
   ];
+  const split = channelsPresent(model).map((c) => `${channelLabel(c)} ${totals.byChannel[c]}`);
+  if (split.length) lines.push(`- By channel (inferred): ${split.join(', ')}`);
+  const { archon } = model;
+  if (!archon.available) lines.push(`- Archon runs not read: ${archon.problem}`);
+  else if (archon.matchRate.total.completedRuns === 0) lines.push('- Archon match rate: no completed implement runs in range');
+  else {
+    const t = archon.matchRate.total;
+    lines.push(
+      `- Archon match rate: **${formatPercent(t.rate)}** (${t.matchedRuns} of ${t.completedRuns} completed implement runs matched to a merged PR)`,
+    );
+  }
   const dropped = Object.entries(totals.dropped ?? {}).filter(([, n]) => n > 0);
   if (model.quality) {
     const q = model.quality.totals;

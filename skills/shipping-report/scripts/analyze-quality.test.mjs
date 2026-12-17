@@ -195,16 +195,28 @@ describe('analyze: churn', () => {
 });
 
 describe('analyze: quality rates', () => {
+  const cloudCommits = [{ trailers: [{ key: 'Claude-Session', value: 'https://claude.ai/code/session_x' }] }];
+
   it('gives revert, follow-up and churn rates per week and per channel', () => {
     const prs = [
-      pr('2026-03-03', { number: 1, channel: 'archon', quality: quality({ files: ['a.js'], reviews: [{ author: 'x', state: 'COMMENTED', submittedAt: '2026-03-03T11:30:00Z' }] }) }),
-      pr('2026-03-04', { number: 2, channel: 'archon', quality: quality({ files: ['b.js'], failedChecks: [{ name: 't', conclusion: 'FAILURE', completedAt: '2026-03-04T11:30:00Z' }] }) }),
-      pr('2026-03-05', { number: 3, quality: quality({ files: ['c.js'] }) }), // no channel yet: local
-      pr('2026-03-10', { number: 4, channel: 'terminal', title: 'fix: a', quality: quality({ files: ['a.js'] }) }),
-      pr('2026-03-11', { number: 5, channel: 'terminal', title: 'Revert "b"', quality: quality({ body: 'Reverts #2' }) }),
-      pr('2026-03-12', { number: 6, channel: 'nonsense' }), // unknown channel, no detail
+      // Channels come from inference: an Archon run for the PR's feat/issue-N branch, or a cloud
+      // Claude-Session trailer; anything else is local.
+      pr('2026-03-03', { number: 1, headRef: 'feat/issue-1', quality: quality({ files: ['a.js'], reviews: [{ author: 'x', state: 'COMMENTED', submittedAt: '2026-03-03T11:30:00Z' }] }) }),
+      pr('2026-03-04', { number: 2, headRef: 'feat/issue-2', quality: quality({ files: ['b.js'], failedChecks: [{ name: 't', conclusion: 'FAILURE', completedAt: '2026-03-04T11:30:00Z' }] }) }),
+      pr('2026-03-05', { number: 3, quality: quality({ files: ['c.js'] }) }), // no signal: local
+      pr('2026-03-10', { number: 4, commits: cloudCommits, title: 'fix: a', quality: quality({ files: ['a.js'] }) }),
+      pr('2026-03-11', { number: 5, commits: cloudCommits, title: 'Revert "b"', quality: quality({ body: 'Reverts #2' }) }),
+      pr('2026-03-12', { number: 6, channel: 'nonsense' }), // a stored channel is not trusted, no detail: local
     ];
-    const model = analyze({ config, todayDate: '2026-03-15', prs });
+    const archonRuns = [1, 2].map((ticket) => ({
+      id: `run-${ticket}`,
+      workflow: 'octo/lril-sdlc:implement',
+      repo: 'acme/app',
+      status: 'completed',
+      ticket,
+      startedAt: '2026-03-02T08:00:00Z',
+    }));
+    const model = analyze({ config, todayDate: '2026-03-15', prs, archonRuns });
     const rates = (r) => ({
       merged: r.merged,
       reverted: r.reverted,
@@ -221,13 +233,13 @@ describe('analyze: quality rates', () => {
     ]);
     assert.deepEqual(model.quality.channels.map((c) => ({ channel: c.channel, ...rates(c) })), [
       { channel: 'archon', merged: 2, reverted: 1, followedUp: 1, revertRate: 0.5, followUpRate: 0.5, detailed: 2, reviewRoundsPerPr: 0.5, failedChecksPerPr: 0.5 },
-      { channel: 'terminal', merged: 2, reverted: 0, followedUp: 0, revertRate: 0, followUpRate: 0, detailed: 2, reviewRoundsPerPr: 0, failedChecksPerPr: 0 },
+      { channel: 'cloud', merged: 2, reverted: 0, followedUp: 0, revertRate: 0, followUpRate: 0, detailed: 2, reviewRoundsPerPr: 0, failedChecksPerPr: 0 },
       { channel: 'local', merged: 2, reverted: 0, followedUp: 0, revertRate: 0, followUpRate: 0, detailed: 1, reviewRoundsPerPr: 0, failedChecksPerPr: 0 },
     ]);
     assert.equal(model.quality.totals.merged, 6);
     assert.equal(model.quality.totals.reverted, 1);
     assert.equal(model.quality.followUpDays, 14);
-    assert.deepEqual(model.prs.map((p) => p.channel), ['local', 'terminal', 'terminal', 'local', 'archon', 'archon']);
+    assert.deepEqual(model.prs.map((p) => p.channel), ['local', 'cloud', 'cloud', 'local', 'archon', 'archon']);
   });
 
   it('gives null rates for a week with no merged PRs', () => {

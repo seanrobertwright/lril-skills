@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, and produces a self-contained HTML dashboard of merged PRs per week, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged) and quality signals (reverts, follow-up fixes, review and CI churn), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
 ---
 
 # Shipping Report
@@ -48,11 +48,20 @@ The script:
   that is interrupted keeps what it fetched and never leaves a broken file
 - waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
   so on stderr
+- reads Archon's run history (`archon workflow runs --all --json`) and the Claude Code sessions
+  that ran in Archon worktrees (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`), on
+  every run, offline included. Archon lists runs only from inside a git checkout, so run the
+  script from one. If Archon cannot be read, the report still runs and says why.
+- infers each PR's channel, by the first rule that applies: a completed Archon implement run in
+  the PR's repo whose ticket the PR closes (`Closes #N`) or names in a `feat/issue-N` branch; a
+  Claude Code session in an Archon worktree of the repo on the PR's head branch; a
+  `Claude-Session: claude.ai/code/...` commit trailer (cloud); otherwise local (terminal or
+  Quay, which past work cannot tell apart). Every channel is labelled inferred.
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
-The first run is the slow one: it searches every month since the baseline, reads every PR's
-quality detail (one call per PR), and may sit out a rate limit. Later runs fetch only what is new.
+The first run is the slow one: it searches every month since the baseline (the search reads each
+PR's commits too), reads every PR's quality detail (one call per PR), and may sit out a rate limit. Later runs fetch only what is new.
 If a run stops partway, run it again; it resumes where it stopped. Add `--offline` to report from
 the stored PRs without searching GitHub.
 

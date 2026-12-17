@@ -7,7 +7,8 @@
  *
  * Each PR record carries `closingIssues`: the issues GitHub links as closed by the PR, each with
  * when it was opened and when it was last reopened, so the analyzer can measure lead time and
- * flag a reopened issue.
+ * flag a reopened issue. It also carries `headRef` (the head branch) and `commits`, each with the
+ * `Key: value` trailers of its message, so the analyzer can infer the channel a PR came from.
  *
  * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake. The
  * collector's reader wraps it in `withBackoff`, so a rate-limited call waits and is retried.
@@ -23,6 +24,9 @@ export const SEARCH_CAP = 1000;
 const PAGE_SIZE = 100;
 /** Closing issues read per PR. A PR linking more than this records only the first ones. */
 export const CLOSING_ISSUES_LIMIT = 25;
+/** Commits read per PR. A PR with more than this records only the first ones. */
+const COMMITS_LIMIT = 100;
+const TRAILER_RE = /^([A-Za-z0-9][A-Za-z0-9-]*):[ \t]*(\S.*)$/;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 const QUERY = `query($q: String!, $after: String) {
@@ -31,8 +35,9 @@ const QUERY = `query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        number title url createdAt mergedAt
+        number title url createdAt mergedAt headRefName
         headRepository { nameWithOwner }
+        commits(first: ${COMMITS_LIMIT}) { nodes { commit { message } } }
         repository { nameWithOwner isFork parent { nameWithOwner } }
         closingIssuesReferences(first: ${CLOSING_ISSUES_LIMIT}) {
           nodes {
@@ -158,6 +163,21 @@ export function currentLogin(run = ghRunner) {
   return login;
 }
 
+/** The `Key: value` trailer lines in the last paragraph of a commit message, in order. */
+export function parseTrailers(message) {
+  const paragraphs = String(message ?? '')
+    .replaceAll('\r\n', '\n')
+    .trim()
+    .split(/\n[ \t]*\n/);
+  if (paragraphs.length < 2) return [];
+  return paragraphs
+    .at(-1)
+    .split('\n')
+    .map((line) => TRAILER_RE.exec(line.trim()))
+    .filter(Boolean)
+    .map(([, key, value]) => ({ key, value: value.trim() }));
+}
+
 function toRecord(node) {
   const repo = node.repository.nameWithOwner;
   return {
@@ -169,9 +189,13 @@ function toRecord(node) {
     createdAt: node.createdAt,
     mergedAt: node.mergedAt,
     headRepo: node.headRepository?.nameWithOwner ?? null,
+    headRef: typeof node.headRefName === 'string' ? node.headRefName : null,
     baseIsFork: node.repository.isFork === true,
     baseParent: node.repository.parent?.nameWithOwner ?? null,
-    closingIssues: (node.closingIssuesReferences?.nodes ?? []).filter(Boolean).map(toIssue),
+    closingIssues: (node.closingIssuesReferences?.nodes ?? [])
+      .filter((issue) => issue?.repository?.nameWithOwner && Number.isInteger(issue.number))
+      .map(toIssue),
+    commits: (node.commits?.nodes ?? []).map((c) => ({ trailers: parseTrailers(c?.commit?.message) })),
   };
 }
 

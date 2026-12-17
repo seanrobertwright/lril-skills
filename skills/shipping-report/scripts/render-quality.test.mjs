@@ -19,14 +19,17 @@ function rates(extra) {
   };
 }
 
+const noChannels = { factory: 0, archon: 0, cloud: 0, quay: 0, terminal: 0, local: 0 };
+
 function model(quality) {
   return {
     range: { from: '2026-03-02', to: '2026-03-15', timeZone: 'UTC' },
-    totals: { mergedPrs: 4, medianPrTimeHours: 5, weeks: 2, dropped: {} },
+    totals: { mergedPrs: 4, medianPrTimeHours: 5, byChannel: { ...noChannels, archon: 3, local: 1 }, weeks: 2, dropped: {} },
     weeks: [
-      { week: '2026-W10', start: '2026-03-02', merged: 4, medianPrTimeHours: 5 },
-      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null },
+      { week: '2026-W10', start: '2026-03-02', merged: 4, medianPrTimeHours: 5, byChannel: { ...noChannels, archon: 3, local: 1 } },
+      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null, byChannel: { ...noChannels } },
     ],
+    archon: { available: true, problem: null, matchRate: { repos: [], total: { completedRuns: 0, matchedRuns: 0, rate: null } } },
     prs: [],
     quality,
   };

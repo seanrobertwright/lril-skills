@@ -1,17 +1,21 @@
 /**
- * The analyzer: a pure function from a snapshot of stored PRs and revert commits plus the config
- * to a report model. It reads no files and no clock; `todayDate` is passed in.
+ * The analyzer: a pure function from a snapshot of stored PRs, revert commits, Archon runs and
+ * Claude Code transcripts, plus the config, to a report model. It reads no files and no clock;
+ * `todayDate` is passed in.
  *
  * Report model:
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
  *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
- *               reopenedPrs, weeks, dropped: { 'excluded repo', 'fork sync', 'bad timestamp',
- *               'outside range' } },
+ *               reopenedPrs, byChannel, weeks, dropped: { 'excluded repo', 'fork sync',
+ *               'bad timestamp', 'outside range' } },
  *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosingPrs, noIssuePrs,
- *                issueClosingShare, medianLeadTimeHours }],                      // every ISO week in range, oldest first
- *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours, channel,
+ *                issueClosingShare, medianLeadTimeHours, byChannel }],   // every ISO week in range, oldest first
+ *     archon: { available, problem, matchRate: { repos: [{ repo, completedRuns, matchedRuns, rate }],
+ *               total: { completedRuns, matchedRuns, rate } } },
+ *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
+ *                channel, inferredFrom, confidence,
  *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
@@ -24,11 +28,15 @@
  * issue is still counted as shipped and carries `noIssue: true`. `issueClosingShare` is the
  * fraction of a week's merged PRs that close an issue, or null for a week with none merged.
  * Weeks are ISO weeks of the merge's wall-clock date in the configured time zone.
+ *
+ * `byChannel` counts PRs under every channel in CHANNELS, zero included. Every PR's channel is
+ * inferred (see inferChannel) and carries `confidence: 'inferred'`.
  */
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
+import { archonWorktreeRepo } from './archon.mjs';
 import { exclusionReason } from './filters.mjs';
-import { channelOf, qualityFlags, qualityRates } from './quality.mjs';
+import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -45,6 +53,145 @@ export function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Every channel, highest priority first. `local` is only for inferred past PRs, where terminal
+ * and Quay work cannot be told apart.
+ */
+export { CHANNELS };
+
+function channelCounts(prs) {
+  const counts = Object.fromEntries(CHANNELS.map((c) => [c, 0]));
+  for (const pr of prs) counts[pr.channel] += 1;
+  return counts;
+}
+
+const CLOUD_SESSION_RE = /^(?:https?:\/\/)?claude\.ai\/code\//i;
+
+/** True when any commit carries a `Claude-Session: claude.ai/code/...` trailer. */
+function hasCloudSession(pr) {
+  return (pr.commits ?? []).some((commit) =>
+    (commit.trailers ?? []).some(
+      (t) => t.key.toLowerCase() === 'claude-session' && CLOUD_SESSION_RE.test(String(t.value).trim()),
+    ),
+  );
+}
+
+const IMPLEMENT_RE = /(?:^|[:/-])implement$/;
+const ISSUE_BRANCH_RE = /^feat\/issue-(\d+)$/;
+
+/** An Archon implement workflow, such as `owner/lril-sdlc:implement` or `archon-implement`. */
+export function isImplementRun(run) {
+  return IMPLEMENT_RE.test(run.workflow ?? '');
+}
+
+/** A completed implement run with a repo: the runs the match rate counts. */
+function isCompletedImplementRun(run) {
+  return run.status === 'completed' && isImplementRun(run) && Boolean(run.repo);
+}
+
+/** A completed implement run that names a ticket, the only kind of run that can match a PR. */
+function isMatchableRun(run) {
+  return isCompletedImplementRun(run) && Number.isInteger(run.ticket);
+}
+
+/** A repo name compared case-insensitively, as GitHub does. */
+const repoKey = (repo) => String(repo).toLowerCase();
+
+/** A lookup key for a ref (branch or ticket) within a repo. */
+const repoRefKey = (repo, ref) => `${repoKey(repo)}\n${ref}`;
+
+/** `repo + branch` keys for every branch a transcript in an Archon worktree was on. */
+function archonTranscriptBranches(transcripts) {
+  const keys = new Set();
+  for (const t of transcripts) {
+    const repo = archonWorktreeRepo(t.cwd);
+    if (!repo) continue;
+    for (const branch of t.branches ?? []) keys.add(repoRefKey(repo, branch));
+  }
+  return keys;
+}
+
+/** Completed implement runs by `repo + ticket`, each with its start time. */
+function runsByTicket(archonRuns) {
+  const index = new Map();
+  for (const run of archonRuns) {
+    if (!isMatchableRun(run)) continue;
+    const startedMs = parseTimestamp(run.startedAt);
+    if (startedMs === null) continue;
+    const k = repoRefKey(run.repo, run.ticket);
+    if (!index.has(k)) index.set(k, []);
+    index.get(k).push({ id: run.id, startedMs });
+  }
+  return index;
+}
+
+/** The issue numbers a PR is for: issues in its own repo it closes, and a `feat/issue-N` head. */
+function prTickets(pr) {
+  const repo = repoKey(pr.repo);
+  const tickets = new Set(
+    (pr.closingIssues ?? []).filter((i) => repoKey(i.repo) === repo).map((i) => i.number),
+  );
+  const branch = ISSUE_BRANCH_RE.exec(pr.headRef ?? '');
+  if (branch) tickets.add(Number(branch[1]));
+  return tickets;
+}
+
+/** Ids of the runs that match a PR by repo and ticket and started before it merged. */
+function matchingRuns(pr, mergedMs, runIndex) {
+  const ids = [];
+  for (const ticket of prTickets(pr)) {
+    for (const run of runIndex.get(repoRefKey(pr.repo, ticket)) ?? []) {
+      if (run.startedMs <= mergedMs) ids.push(run.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * The share of completed Archon implement runs matched to a counted merged PR, per repo and in
+ * total. Counts runs that started from the baseline to today in the configured zone, outside
+ * excluded repos. A run with no repo or no readable start time cannot be placed and is skipped.
+ */
+function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
+  const repos = new Map();
+  for (const run of archonRuns) {
+    if (!isCompletedImplementRun(run)) continue;
+    const k = repoKey(run.repo);
+    if (config.exclude.includes(k)) continue;
+    const startedMs = parseTimestamp(run.startedAt);
+    if (startedMs === null) continue;
+    const startedDate = dateInZone(startedMs, config.timeZone);
+    if (startedDate < config.baseline || startedDate > todayDate) continue;
+    if (!repos.has(k)) repos.set(k, { repo: run.repo, completedRuns: 0, matchedRuns: 0 });
+    const row = repos.get(k);
+    row.completedRuns += 1;
+    if (matchedIds.has(run.id)) row.matchedRuns += 1;
+  }
+  const withRate = (row) => ({ ...row, rate: row.completedRuns ? row.matchedRuns / row.completedRuns : null });
+  const rows = [...repos.values()].sort((a, b) => b.completedRuns - a.completedRuns || a.repo.localeCompare(b.repo));
+  const total = rows.reduce(
+    (sum, row) => ({ completedRuns: sum.completedRuns + row.completedRuns, matchedRuns: sum.matchedRuns + row.matchedRuns }),
+    { completedRuns: 0, matchedRuns: 0 },
+  );
+  return { repos: rows.map(withRate), total: withRate(total) };
+}
+
+/**
+ * The channel an unstamped PR is inferred to come from, by the first rule that applies:
+ *   1. an Archon run in the PR's repo matched its ticket   -> archon
+ *   2. an Archon-worktree transcript was on the PR's head  -> archon
+ *   3. a `Claude-Session: claude.ai/code/...` trailer      -> cloud
+ *   4. otherwise                                           -> local (terminal or Quay)
+ */
+function inferChannel(pr, matchedRuns, { transcriptBranches }) {
+  if (matchedRuns.length) return { channel: 'archon', inferredFrom: 'archon run' };
+  if (pr.headRef && transcriptBranches.has(repoRefKey(pr.repo, pr.headRef))) {
+    return { channel: 'archon', inferredFrom: 'archon transcript' };
+  }
+  if (hasCloudSession(pr)) return { channel: 'cloud', inferredFrom: 'cloud trailer' };
+  return { channel: 'local', inferredFrom: 'no signal' };
 }
 
 /**
@@ -74,10 +221,13 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, commits = [], config, todayDate }) {
+export function analyze({ prs, commits = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
+  const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
+  const runIndex = runsByTicket(archonRuns);
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
   const counted = [];
+  const matchedIds = new Set();
 
   for (const pr of prs) {
     const reason = exclusionReason(pr, config);
@@ -96,6 +246,8 @@ export function analyze({ prs, commits = [], config, todayDate }) {
       dropped['outside range'] += 1;
       continue;
     }
+    const matchedRuns = matchingRuns(pr, merged, runIndex);
+    for (const id of matchedRuns) matchedIds.add(id);
     counted.push({
       id: pr.id,
       repo: pr.repo,
@@ -110,6 +262,8 @@ export function analyze({ prs, commits = [], config, todayDate }) {
       channel: channelOf(pr),
       quality: pr.quality ?? null,
       ...linkage(pr.closingIssues, merged),
+      ...inferChannel(pr, matchedRuns, evidence),
+      confidence: 'inferred',
     });
   }
 
@@ -142,6 +296,7 @@ export function analyze({ prs, commits = [], config, todayDate }) {
             noIssuePrs: linkage.noIssuePrs,
             issueClosingShare: weekPrs.length ? linkage.issueClosingPrs / weekPrs.length : null,
             medianLeadTimeHours: linkage.medianLeadTimeHours,
+            byChannel: channelCounts(weekPrs),
           };
         });
 
@@ -154,10 +309,16 @@ export function analyze({ prs, commits = [], config, todayDate }) {
       medianPrTimeHours: median(counted.map((pr) => pr.prTimeHours)),
       ...linkageSummary(counted),
       reopenedPrs: counted.filter((pr) => pr.reopened).length,
+      byChannel: channelCounts(counted),
       weeks: weeks.length,
       dropped,
     },
     weeks,
+    archon: {
+      available: archonProblem === null,
+      problem: archonProblem,
+      matchRate: archonMatchRate(archonProblem === null ? archonRuns : [], matchedIds, config, todayDate),
+    },
     prs: rows,
     quality: qualityRates(rows, weeks),
   };
