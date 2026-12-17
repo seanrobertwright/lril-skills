@@ -83,16 +83,25 @@ function listDir(dir) {
   }
 }
 
-/** Sessions under `projects` that ran in an Archon worktree. A missing folder gives none. */
-export function readArchonTranscripts(projects = projectsDir()) {
-  const found = [];
+/**
+ * The session files under `projects`, one sorted list of `.jsonl` paths per project folder.
+ * A missing folder gives none.
+ */
+function* sessionFolders(projects) {
   for (const folder of listDir(projects)) {
     if (!folder.isDirectory()) continue;
     const dir = path.join(projects, folder.name);
-    const files = listDir(dir)
+    yield listDir(dir)
       .filter((f) => f.isFile() && f.name.endsWith('.jsonl'))
       .map((f) => path.join(dir, f.name))
       .sort();
+  }
+}
+
+/** Sessions under `projects` that ran in an Archon worktree. A missing folder gives none. */
+export function readArchonTranscripts(projects = projectsDir()) {
+  const found = [];
+  for (const files of sessionFolders(projects)) {
     // Unknown until the first session with a cwd says whether this folder is an Archon worktree.
     let folderIsArchonWorktree = null;
     for (const file of files) {
@@ -164,12 +173,8 @@ function readActivity(file) {
 /** Every session under `projects` with its interactive timestamps. A missing folder gives none. */
 export function readTranscriptActivity(projects = projectsDir()) {
   const found = [];
-  for (const folder of listDir(projects)) {
-    if (!folder.isDirectory()) continue;
-    const dir = path.join(projects, folder.name);
-    for (const f of listDir(dir)) {
-      if (f.isFile() && f.name.endsWith('.jsonl')) found.push(readActivity(path.join(dir, f.name)));
-    }
+  for (const files of sessionFolders(projects)) {
+    for (const file of files) found.push(readActivity(file));
   }
   return found;
 }
