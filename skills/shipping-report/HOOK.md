@@ -41,6 +41,10 @@ The factory matcher lives in `config.json` in the data folder (`~/.productivity/
 A missing, unreadable or malformed config, or a blank `SHIPPING_REPORT_HOME`, skips the factory
 check. The installer rejects a blank `SHIPPING_REPORT_HOME` instead.
 
+The report applies the same matcher to past Archon runs: a run whose workflow name or pack name
+matches is a factory run, and a PR matched to one by ticket is inferred factory. Until something
+matches, the dashboard shows "Software Factory: no runs yet".
+
 ## Guarantees
 
 - A message that already has a `Shipped-Via:` trailer is left exactly as it is, so amends and

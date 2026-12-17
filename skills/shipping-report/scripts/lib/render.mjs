@@ -222,6 +222,22 @@ function effortProblems(effort) {
   return problems;
 }
 
+/** Problems with the same-period comparison (see analyze.mjs comparisonOf). An absent one is allowed. */
+function comparisonProblems(c) {
+  if (c === undefined) return [];
+  if (!c || typeof c !== 'object') return ['comparison: must be an object'];
+  const problems = [];
+  if (typeof c.since !== 'string') problems.push('comparison.since: must be a date');
+  if (!Array.isArray(c.weeks)) problems.push('comparison.weeks: must be a list');
+  if (!Array.isArray(c.channels)) problems.push('comparison.channels: must be a list');
+  else
+    c.channels.forEach((r, i) => {
+      if (!r || !Number.isInteger(r.merged) || r.merged < 0) problems.push(`comparison.channels[${i}].merged: must be a non-negative integer`);
+    });
+  if (!c.total || !Number.isInteger(c.total.merged)) problems.push('comparison.total.merged: must be an integer');
+  return problems;
+}
+
 /** A 0..1 share as a whole percentage, or a dash for no value. */
 export function formatShare(share) {
   if (share === null || share === undefined) return '—';
@@ -251,10 +267,22 @@ export function validateModel(model) {
     problems.push('archon: needs matchRate with a repos list');
   }
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
+  if (model.events !== undefined) {
+    if (!Array.isArray(model.events)) problems.push('events: must be a list');
+    else
+      model.events.forEach((e, i) => {
+        if (!e || !['name', 'date', 'week'].every((k) => typeof e[k] === 'string')) problems.push(`events[${i}]: needs name, date and week`);
+      });
+  }
   problems.push(...qualityProblems(model.quality));
   problems.push(...pushProblems(model.pushes));
   problems.push(...lineCountProblems(model.lineCounts));
   problems.push(...effortProblems(model.effort));
+  problems.push(...comparisonProblems(model.comparison));
+  const f = model.factory;
+  if (f !== undefined && (!f || typeof f.configured !== 'boolean' || !(f.runs === null || isCount(f.runs)) || !isCount(f.mergedPrs) || !isCount(f.stampedPrs))) {
+    problems.push('factory: needs configured, runs, mergedPrs and stampedPrs');
+  }
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
   return model;
 }
@@ -267,11 +295,12 @@ function niceMax(value) {
 }
 
 /**
- * The frame every weekly chart shares: grid lines with value ticks, month labels and the x axis.
+ * The frame every weekly chart shares: grid lines with value ticks, month labels, the x axis and
+ * a marker for each dated event (see analyze.mjs `events`) in the middle of its week.
  * `bars(week, i, { x, barW, baseline, scale })` returns the SVG for one week's bars, where
  * `baseline` is the y of the x axis and `scale(v)` is the height in pixels of a bar worth `v`.
  */
-function weeklyChartSvg({ weeks, max, label, format = String, bars }) {
+function weeklyChartSvg({ weeks, max, label, format = String, bars, events = [] }) {
   const width = 960;
   const height = 240;
   const pad = { top: 16, right: 12, bottom: 36, left: 48 };
@@ -305,6 +334,16 @@ function weeklyChartSvg({ weeks, max, label, format = String, bars }) {
     }
   });
   out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${baseline}" y2="${baseline}"/>`);
+  for (const event of events) {
+    const i = weeks.findIndex((w) => w.week === event.week);
+    if (i === -1) continue;
+    const x = (pad.left + i * slot + slot / 2).toFixed(1);
+    out.push(
+      `<g class="event"><title>${esc(`${event.name} (${event.date})`)}</title>` +
+        `<line x1="${x}" x2="${x}" y1="${pad.top}" y2="${baseline}"/>` +
+        `<text x="${x}" y="${pad.top - 4}" text-anchor="middle">${esc(event.name)}</text></g>`,
+    );
+  }
   out.push('</svg>');
   return out.join('');
 }
@@ -314,7 +353,7 @@ function barRect({ cls, x, y, barW, h, title }) {
 }
 
 /** A bar chart over the weekly series. `pick(week)` gives the bar value (null for no bar). */
-export function barChartSvg({ weeks, pick, label, describe, format = String }) {
+export function barChartSvg({ weeks, pick, label, describe, format = String, events = [] }) {
   const values = weeks.map(pick);
   const max = niceMax(Math.max(0, ...values.filter((v) => v !== null)));
   return weeklyChartSvg({
@@ -322,6 +361,7 @@ export function barChartSvg({ weeks, pick, label, describe, format = String }) {
     max,
     label,
     format,
+    events,
     bars: (w, i, { x, barW, baseline, scale }) => {
       const v = values[i];
       if (v === null || v <= 0) return '';
@@ -337,12 +377,13 @@ function channelsPresent(model) {
 }
 
 /** A stacked bar chart: one bar per week, one segment per channel in `channels`. */
-export function channelChartSvg({ weeks, channels, label }) {
+export function channelChartSvg({ weeks, channels, label, events = [] }) {
   const max = niceMax(Math.max(0, ...weeks.map((w) => w.merged)));
   return weeklyChartSvg({
     weeks,
     max,
     label,
+    events,
     bars: (w, _i, { x, barW, baseline, scale }) => {
       let base = baseline;
       const out = [];
@@ -421,6 +462,8 @@ h2 { font-size: 18px; margin: 36px 0 8px; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .chart .axis { stroke: var(--muted); stroke-width: 1; }
 .chart .tick { fill: var(--muted); font-size: 12px; }
+.chart .event line { stroke: #d1242f; stroke-width: 1.5; stroke-dasharray: 4 3; }
+.chart .event text { fill: #d1242f; font-size: 11px; }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -523,8 +566,20 @@ const RATE_HEADERS = ['Merged', ...RATE_FIELDS.map((f) => f.label)].map((label) 
  * The quality section: rates per channel and per week, each channel's merged figure marked as
  * stamped or inferred. Empty when the model has no quality.
  */
-function qualitySection(quality, totals) {
+function qualitySection(quality, totals, events) {
   if (!quality) return '';
+  const charts = RATE_FIELDS.map(({ key, label, kind }) => {
+    const percent = kind === 'percent';
+    const chart = barChartSvg({
+      weeks: quality.weeks,
+      pick: (w) => (w[key] === null || w[key] === undefined ? null : percent ? w[key] * 100 : w[key]),
+      label: `${label} per week`,
+      describe: (w) => `Week of ${w.start} (${w.week}): ${label.toLowerCase()} ${RATE_FORMATS[kind](w[key])} of ${w.merged} merged`,
+      format: percent ? (v) => `${Math.round(v)}%` : (v) => formatPerPr(v),
+      events,
+    });
+    return `<h3>${esc(label)} per week</h3>\n${chart}`;
+  }).join('\n');
   const channelRows = quality.channels
     .map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c, channelFigure(c.merged, stampedOf(totals, c.channel)))}</tr>`)
     .join('');
@@ -533,18 +588,52 @@ function qualitySection(quality, totals) {
     .map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td>${rateCells(w)}</tr>`)
     .join('');
   return `<h2>Quality</h2>
-<p class="note">Reverted: a later revert PR, or a revert commit in a merged PR or on a default branch, names the PR or its merge commit. Followed up: a fix: PR within ${esc(quality.followUpDays)} days, in the same repo, touches the same files or names an issue the PR closes, so the latest ${esc(quality.followUpDays)} days are not final yet. Review rounds and failed CI check runs count only those before the merge, over the ${esc(quality.totals.detailed)} of ${esc(quality.totals.merged)} PRs whose detail was fetched.</p>
+<p class="note">Reverted: a later revert PR, or a revert commit in a merged PR or on a default branch, names the PR or its merge commit. Followed up: a fix: PR within ${esc(quality.followUpDays)} days, in the same repo, touches the same files or names an issue the PR closes, so the latest ${esc(quality.followUpDays)} days are not final yet. Closed issue reopened: an issue the PR closes was reopened after the merge. Human touch-ups: terminal or Quay commits on a factory, archon or cloud PR, averaged over every merged PR; only stamped PRs can have them. Review rounds and failed CI check runs count only those before the merge, over the ${esc(quality.totals.detailed)} of ${esc(quality.totals.merged)} PRs whose detail was fetched.</p>
 <h3>By channel</h3>
 <table><thead><tr><th scope="col">Channel</th>${RATE_HEADERS}</tr></thead><tbody>${channelRows}</tbody></table>
+${charts}
 <details>
 <summary>Quality by week</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th>${RATE_HEADERS}</tr></thead><tbody>${weekRows}</tbody></table>
 </details>`;
 }
 
+/**
+ * The weekly token series in the effort model, one chart each. The factory chart is drawn only
+ * once a factory run has a token record (see effort.mjs weeklySeries).
+ */
+const TOKEN_SERIES = [
+  { channel: 'archon', tokens: 'archonTokens', perPr: 'tokensPerArchonPr' },
+  { channel: 'factory', tokens: 'factoryTokens', perPr: 'tokensPerFactoryPr' },
+];
+
 /** The leverage and cost section. Empty when the model has no effort. */
-function effortSection(effort) {
+function effortSection(effort, events) {
   if (!effort) return '';
+  const weeks = effort.weeks ?? [];
+  const leverageChart = barChartSvg({
+    weeks,
+    pick: (w) => w.prsPerHandsOnHour,
+    label: 'Merged PRs per hands-on hour per week',
+    describe: (w) => `Week of ${w.start} (${w.week}): ${w.merged} merged over ${formatHandsOn(w.handsOnHours)} hands-on, ${formatPerHour(w.prsPerHandsOnHour)} per hour`,
+    format: (v) => v.toFixed(1),
+    events,
+  });
+  const tokenCharts = TOKEN_SERIES.filter(({ channel, tokens }) => channel === 'archon' || weeks.some((w) => typeof w[tokens] === 'number'))
+    .map(({ channel, tokens, perPr }) => {
+      const chart = barChartSvg({
+        weeks,
+        pick: (w) => w[perPr],
+        label: `Tokens per merged ${channel} PR per week`,
+        describe: (w) => `Week of ${w.start} (${w.week}): ${formatTokens(w[tokens])} ${channel} tokens, ${formatTokens(w[perPr])} per merged ${channel} PR`,
+        format: formatTokens,
+        events,
+      });
+      return `<h3>Tokens per merged ${channel} PR per week</h3>
+<p class="note">The tokens of the ${channel} runs started in a week, failed and cancelled ones included, over the ${channel} PRs merged that week. A week with no merged ${channel} PR has no bar.</p>
+${chart}`;
+    })
+    .join('\n');
   const shown = effort.channels.filter((c) => c.merged > 0 || (c.tokens ?? 0) > 0);
   const cellsOf = (r) =>
     [r.merged, formatPerHour(r.prsPerHandsOnHour), formatTokens(r.tokens), formatTokens(r.tokensPerPr)]
@@ -552,10 +641,14 @@ function effortSection(effort) {
       .join('');
   const rows = shown.map((c) => `<tr><td>${esc(channelLabel(c.channel))}</td>${cellsOf(c)}</tr>`).join('');
   return `<h2>Leverage and cost</h2>
-<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record, and the all-channels tokens per merged PR is left blank while any merged PR is in such a channel.</p>
+<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon (and factory, once a run matches the factory matcher) have no token record, and the all-channels tokens per merged PR is left blank while any merged PR is in such a channel.</p>
 <table><thead><tr><th scope="col">Channel</th><th scope="col">Merged</th><th scope="col">Merged PRs per hands-on hour</th><th scope="col">Tokens</th><th scope="col">Tokens per merged PR</th></tr></thead>
 <tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${cellsOf(effort.total)}</tr></tfoot></table>
-${archonRunsNote(effort.archon)}`;
+${archonRunsNote(effort.archon)}
+<h3>Merged PRs per hands-on hour per week</h3>
+<p class="note">A week's hands-on hours are those of the sessions that started in it. A week with no hands-on hours has no bar.</p>
+${leverageChart}
+${tokenCharts}`;
 }
 
 /** The Archon wasted-run rate and cost, as one note. */
@@ -565,9 +658,106 @@ function archonRunsNote(archon) {
   return `<p class="note">${esc(archon.wastedRuns)} of ${esc(archon.runs)} Archon runs (${esc(formatPercent(archon.wastedRate))}) were cancelled or failed, spending ${esc(formatTokens(archon.wastedTokens))} tokens that shipped nothing. Archon runs cost ${esc(formatUsd(archon.costUsd))} in all, ${esc(formatUsd(archon.costPerPrUsd))} per merged archon PR: Archon's own estimate of what the API would charge, not what was paid. Run counts are of runs that ended; tokens and cost count every run in range.</p>`;
 }
 
+/** One row of the same-period comparison: a channel's figures over the comparison weeks. */
+function comparisonCells(r) {
+  return [
+    channelFigure(r.merged, r.stamped),
+    r.perWeek === null ? '—' : r.perWeek.toFixed(1),
+    formatHours(r.medianPrTimeHours),
+    formatHours(r.medianLeadTimeHours),
+    formatShare(r.issueClosingShare),
+    ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key])),
+    formatPerHour(r.prsPerHandsOnHour),
+    formatTokens(r.tokensPerPr),
+  ]
+    .map((v) => `<td class="n">${esc(v)}</td>`)
+    .join('');
+}
+
+const COMPARISON_HEADERS = [
+  'Channel',
+  'Merged PRs',
+  'Per week',
+  'Median PR time',
+  'Median lead time',
+  'Issue-closing',
+  ...RATE_FIELDS.map((f) => f.label),
+  'Merged PRs per hands-on hour',
+  'Tokens per merged PR',
+]
+  .map((label) => `<th scope="col">${esc(label)}</th>`)
+  .join('');
+
+/**
+ * "Did Archon help?": each channel over the same weeks, the whole weeks since Archon was adopted,
+ * so no channel is measured over weeks the other could not have used. Empty when the model has no
+ * comparison.
+ */
+function comparisonSection(comparison) {
+  if (!comparison) return '';
+  const head = '<h2>Did Archon help?</h2>';
+  if (comparison.weeks.length === 0) {
+    return `${head}\n<p class="note">No whole week since ${esc(comparison.since)} yet, when Archon was adopted, so there is nothing to compare. The comparison starts with the first week that begins on or after that date.</p>`;
+  }
+  const n = comparison.weeks.length;
+  const rows = comparison.channels.map((c) => `<tr><td>${esc(channelLabel(c.channel))}</td>${comparisonCells(c)}</tr>`).join('');
+  return `${head}
+<p class="note">Every channel over the same ${esc(n)} week${n === 1 ? '' : 's'} from ${esc(comparison.from)} to ${esc(comparison.to)}: only the whole weeks that start on or after ${esc(comparison.since)}, when Archon was adopted, so each channel is measured over weeks in which Archon could have been used. Compare a channel's rows, not the whole report against the weeks before Archon, which also differ in model, project mix and tools. Hands-on hours over these weeks: ${esc(formatHandsOn(comparison.handsOnHours))}, not split by channel. Read it with the limitations below.</p>
+<table><thead><tr>${COMPARISON_HEADERS}</tr></thead><tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${comparisonCells(comparison.total)}</tr></tfoot></table>`;
+}
+
+/**
+ * The factory channel's state for both renderers: null while it has no runs and no merged PRs
+ * ("no runs yet"), else `{ runs, prs }` phrases, with `runs` null when Archon could not be read.
+ */
+function factoryState(factory) {
+  if (factory.runs === 0 && factory.mergedPrs === 0) return null;
+  const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  return { runs: factory.runs === null ? null : count(factory.runs, 'factory run'), prs: count(factory.mergedPrs, 'merged PR') };
+}
+
+/** The Software Factory channel: a "no runs yet" placeholder until a run or a PR matches. */
+function factorySection(factory) {
+  if (!factory) return '';
+  const head = '<h2>Software Factory</h2>';
+  const matcher = factory.configured
+    ? 'The factory matcher in config.json is set.'
+    : 'No factory matcher is set: add a "factory" key to config.json with the workflow or pack names to match.';
+  const state = factoryState(factory);
+  if (state === null) {
+    return `${head}\n<p><strong>Software Factory: no runs yet.</strong></p>\n<p class="note">No Archon run in this range matches the factory matcher on its workflow or pack name, and no PR is stamped factory. ${esc(matcher)} Give the Software Factory entry in events.yaml a date when you adopt it, and it appears as a marker on every chart.</p>`;
+  }
+  const runs = state.runs ?? 'Archon runs could not be read';
+  const prs = state.prs;
+  const split = factory.mergedPrs ? ` (${stampSplit(factory.mergedPrs, factory.stampedPrs)})` : '';
+  return `${head}\n<p>${esc(runs)}; ${esc(prs)}${esc(split)}.</p>\n<p class="note">Factory runs are Archon runs that match the factory matcher in config.json on their workflow or pack name. A PR is factory when its commits are stamped factory or a factory run matches its ticket. Its figures are in every channel table above and below.</p>`;
+}
+
+/** What the numbers cannot tell, so the comparison is read with the right caveats. */
+function limitationsSection(model) {
+  const { totals, archon } = model;
+  const inferred = totals.mergedPrs - (totals.stampedPrs ?? 0);
+  const since = model.comparison?.since;
+  let match;
+  if (!archon.available) match = `Archon runs could not be read (${esc(archon.problem)}), so no PR is matched to an Archon run.`;
+  else if (archon.matchRate.total.completedRuns === 0) match = 'Archon match rate: no completed implement runs in this range.';
+  else {
+    const t = archon.matchRate.total;
+    match = `Archon match rate: ${esc(formatPercent(t.rate))} (${esc(t.matchedRuns)} of ${esc(t.completedRuns)} completed implement runs matched to a merged PR). Archon runs that match no PR leave their PRs counted under another channel.`;
+  }
+  const items = [
+    `Past channels are inferred: ${esc(inferred)} of ${esc(totals.mergedPrs)} merged PRs have an inferred channel, because they carry no Shipped-Via stamp. Only commits made after the stamp hook was installed are stamped.`,
+    'Past Quay work cannot be told apart from plain-terminal work: an unstamped PR with no Archon or cloud signal is counted as local (terminal or Quay).',
+    since ? `Archon history starts ${esc(since)}: the weeks before it are the pre-Archon baseline, and they differ in more than Archon.` : null,
+    match,
+  ].filter(Boolean);
+  return `<h2>Limitations</h2>\n<ul class="limits">${items.map((i) => `<li>${i}</li>`).join('')}</ul>`;
+}
+
 export function renderHtml(model) {
   validateModel(model);
   const { range, totals, weeks, prs } = model;
+  const events = model.events ?? [];
   const styleHash = crypto.createHash('sha256').update(CSS).digest('base64');
   const avg = weeks.length ? (totals.mergedPrs / weeks.length).toFixed(1) : '0';
   const dropped = Object.entries(totals.dropped ?? {})
@@ -580,6 +770,7 @@ export function renderHtml(model) {
     pick: (w) => w.merged,
     label: 'Merged pull requests per week',
     describe: (w) => `Week of ${w.start} (${w.week}): ${w.merged} merged`,
+    events,
   });
   const timeChart = barChartSvg({
     weeks,
@@ -587,9 +778,10 @@ export function renderHtml(model) {
     label: 'Median PR time per week, in hours',
     describe: (w) => `Week of ${w.start} (${w.week}): median PR time ${formatHours(w.medianPrTimeHours)}`,
     format: (v) => `${Math.round(v)} h`,
+    events,
   });
   const channels = channelsPresent(model);
-  const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel' });
+  const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel', events });
   const channelHeads = channels.map((c) => `<th scope="col">${esc(channelLabel(c))}</th>`).join('');
   const shareChart = barChartSvg({
     weeks,
@@ -598,6 +790,15 @@ export function renderHtml(model) {
     describe: (w) =>
       `Week of ${w.start} (${w.week}): ${w.issueClosingPrs} of ${w.merged} close an issue (${formatShare(w.issueClosingShare)}), ${w.noIssuePrs} no issue`,
     format: (v) => `${Math.round(v)}%`,
+    events,
+  });
+  const leadChart = barChartSvg({
+    weeks,
+    pick: (w) => w.medianLeadTimeHours ?? null,
+    label: 'Median lead time per week, in hours',
+    describe: (w) => `Week of ${w.start} (${w.week}): median lead time ${formatHours(w.medianLeadTimeHours)}`,
+    format: (v) => `${Math.round(v)} h`,
+    events,
   });
   const weekRows = [...weeks]
     .reverse()
@@ -642,17 +843,23 @@ ${channelTable(model, channels)}
 <p class="note">A stamped channel comes from the Shipped-Via trailers the stamp hook writes on each commit: a PR takes the highest-priority channel among its commits (factory, archon, cloud, quay, terminal), and each terminal or Quay commit on a factory, archon or cloud PR is a human touch-up. A PR with no stamp is inferred from past evidence: an Archon run on the PR's ticket, a Claude Code session in an Archon worktree on its branch, or a claude.ai/code session trailer (cloud). Anything else is local, terminal or Quay, which past work cannot tell apart.</p>
 <h2>Archon match rate</h2>
 ${matchRateSection(model.archon)}
+${comparisonSection(model.comparison)}
+${factorySection(model.factory)}
+${limitationsSection(model)}
 <h2>Median PR time per week</h2>
 ${timeChart}
 <h2>Issue-closing share per week</h2>
 <p class="note">Merged PRs that close a linked issue, as a share of all merged PRs that week. PRs with no linked issue still count as shipped.</p>
 ${shareChart}
+<h2>Median lead time per week</h2>
+<p class="note">Issue opened to PR merged, for the issue-closing PRs merged that week.</p>
+${leadChart}
 <details>
 <summary>Weekly numbers</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
-${qualitySection(model.quality, totals)}
-${effortSection(model.effort)}
+${qualitySection(model.quality, totals, events)}
+${effortSection(model.effort, events)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
 <table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th><th scope="col">Commits</th><th scope="col">Lines added</th><th scope="col">Lines deleted</th><th scope="col">Files changed</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
@@ -709,6 +916,20 @@ export function renderMarkdown(model, htmlPath) {
     lines.push(
       `- Archon match rate: **${formatPercent(t.rate)}** (${t.matchedRuns} of ${t.completedRuns} completed implement runs matched to a merged PR)`,
     );
+  }
+  const { comparison, factory } = model;
+  if (comparison) {
+    if (comparison.weeks.length === 0) lines.push(`- Since Archon: no whole week since ${comparison.since} yet`);
+    else {
+      const perWeek = comparison.channels.map((c) => `${channelLabel(c.channel)} ${c.perWeek.toFixed(1)}`);
+      lines.push(
+        `- Since Archon, same ${comparison.weeks.length} weeks from ${comparison.from}: merged PRs a week by channel${perWeek.length ? `: ${perWeek.join(', ')}` : ': none'}`,
+      );
+    }
+  }
+  if (factory) {
+    const state = factoryState(factory);
+    lines.push(state === null ? '- Software Factory: no runs yet' : `- Software Factory: ${state.runs ?? 'runs not read'}, ${state.prs}`);
   }
   const dropped = Object.entries(totals.dropped ?? {}).filter(([, n]) => n > 0);
   if (model.quality) {

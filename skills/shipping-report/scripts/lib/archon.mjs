@@ -2,10 +2,12 @@
  * The Archon reader: Archon's run history from `archon workflow runs --all --json`, as
  * normalised run records.
  *
- *   { id, repo, workflow, status, outcome, ticket, startedAt, finishedAt,
+ *   { id, repo, workflow, pack, status, outcome, ticket, startedAt, finishedAt,
  *     tokens: { input, output, cacheRead, cacheWrite } | null, costUsd }
  *
- * `repo` is Archon's codebase name (`owner/repo`), or null. `ticket` is the issue number the run
+ * `repo` is Archon's codebase name (`owner/repo`), or null. `pack` is the name of the workflow
+ * pack the run was dispatched from (`metadata.dispatch.pack`), or null; the factory matcher
+ * (factory.mjs) checks it. `ticket` is the issue number the run
  * was given: the `ticket` input when it names one, else the first "issue #N" (or a leading
  * "Implement #N") in the run's message, because most runs carry the issue only in the message.
  * Timestamps are kept as given when the date helper can parse them, and null otherwise.
@@ -103,6 +105,7 @@ function toRecord(raw) {
     id: String(raw.id),
     repo: typeof raw.codebase_name === 'string' && raw.codebase_name.includes('/') ? raw.codebase_name : null,
     workflow: String(raw.workflow_name ?? ''),
+    pack: typeof meta.dispatch?.pack === 'string' && meta.dispatch.pack.trim() !== '' ? meta.dispatch.pack : null,
     status: String(raw.status ?? ''),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
     ticket: ticketFromInput(meta.inputs?.ticket) ?? ticketFromMessage(raw.user_message),

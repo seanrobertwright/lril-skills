@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, each PR's volume (commits, lines and files changed, lockfiles and generated files left out) and the commits pushed straight to a default branch without a PR (unreviewed shipping), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, reopened issues, review and CI churn, human touch-ups), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, each PR's volume (commits, lines and files changed, lockfiles and generated files left out), the commits pushed straight to a default branch without a PR (unreviewed shipping), a same-period comparison of every channel over the weeks since Archon was adopted (did Archon help?), the Software Factory channel, a limitations section, and markers for the dated events in events.yaml on every chart, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
 ---
 
 # Shipping Report
@@ -69,6 +69,9 @@ node <this skill's folder>/scripts/shipping-report.mjs
 The script:
 
 - creates `~/.productivity/config.json` with defaults on the first run and says so on stderr
+- creates `~/.productivity/events.yaml` on the first run, seeded with Archon adoption (2026-10-09)
+  and an undated Software Factory entry, and says so on stderr. It is read before any search, so a
+  malformed entry stops the run (exit 2) before GitHub is called; see [Events](#events)
 - searches GitHub for merged PRs the signed-in user authored, in any repo, one calendar month per
   search, widened by a day at each end because GitHub's dates are UTC (a month over GitHub's
   1,000-result cap is split further). The first run searches from the baseline date; later runs
@@ -102,7 +105,9 @@ The script:
   Archon lists runs only from inside a git checkout, so run the script from one. If Archon cannot
   be read, the report still runs and says why. Every session file is read whole, so this step
   takes a few seconds per gigabyte of sessions.
-- infers each PR's channel, by the first rule that applies: a completed Archon implement run in
+- infers each PR's channel, by the first rule that applies: a completed factory run (an Archon run
+  the factory matcher in `config.json` matches) in the PR's repo whose ticket the PR closes or
+  names in a `feat/issue-N` branch (factory); a completed Archon implement run in
   the PR's repo whose ticket the PR closes (`Closes #N`) or names in a `feat/issue-N` branch; a
   Claude Code session in an Archon worktree of the repo on the PR's head branch; a
   `Claude-Session: claude.ai/code/...` commit trailer (cloud); otherwise local (terminal or
@@ -123,7 +128,7 @@ the stored PRs without searching GitHub.
 | Exit code | Meaning | What you do |
 |---|---|---|
 | 0 | Done | Go to step 4. |
-| 2 | Bad config or bad argument | Show the user stderr as it is. It names each key and its problem. Offer to fix `config.json`, then run again. |
+| 2 | Bad config, bad `events.yaml` or bad argument | Show the user stderr as it is. It names each key or entry and its problem. Offer to fix `config.json` or `events.yaml`, then run again. |
 | 1 | Anything else (`gh` failed, still rate limited after ten retries, network) | Show the error in one sentence and stop. Running again later resumes from where it stopped. |
 
 ## 4. Report back
@@ -145,8 +150,11 @@ poor results does not look like success:
   only, so a revert commit on another branch counts only once it arrives in a merged PR.
 - **Followed up**: share of merged PRs that a `fix:` PR in the same repo, merged within 14 days,
   touches the same files as, or names an issue the PR closes. The latest 14 days are not final.
+- **Closed issue reopened**: share of merged PRs that close an issue reopened after the merge.
 - **Review rounds per PR** and **failed CI runs per PR**: reviews by anyone but the author, and
   failing check runs, before the merge.
+- **Human touch-ups per PR**: terminal or Quay commits on a factory, archon or cloud PR, averaged
+  over every merged PR. Only stamped PRs can have them.
 
 Until a PR's channel is known it is counted as `local`.
 
@@ -171,12 +179,54 @@ tokens per merged PR:
   the gap stays under 30 minutes. Sessions in Archon worktree paths are machine time and add no
   hours. Hours are not split by channel, so each channel's PRs are set against all hands-on hours.
 - **Tokens** come only from Archon run metadata (input plus output), so only the archon channel
-  has them. Every Archon run in range counts, cancelled and failed ones included, so tokens per
+  has them, and the factory channel once a run matches the factory matcher (its runs' tokens go
+  to factory, the rest to archon). Every Archon run in range counts, cancelled and failed ones included, so tokens per
   merged archon PR carry the waste. The all-channels tokens per merged PR is shown only when every
   merged PR is in a channel with a token record, so unknown cost is never counted as zero.
 - **Wasted-run rate**: cancelled plus failed Archon runs over the runs that ended.
 - **Dollar figures** are Archon's own per-run cost and are always labelled "API-equivalent": what
   the API would have charged, not what was paid.
+
+Every week also gets its hands-on hours, merged PRs per hands-on hour, and tokens per merged
+archon PR (and per merged factory PR, once a factory run matches), charted beside the weekly
+quality rates.
+
+## Did Archon help?
+
+The dashboard's "Did Archon help?" section measures every channel over the same weeks: the whole
+ISO weeks that start on or after the Archon adoption date (the `archon` entry in `events.yaml`).
+The week Archon arrived in is left out, because part of it came before. Each channel gets merged
+PRs and merged PRs per week, PR time, lead time, issue-closing share, the quality rates, merged
+PRs per hands-on hour and tokens per merged PR. The chat summary gives each channel's merged PRs
+a week over those weeks.
+
+The **Software Factory** section reads "Software Factory: no runs yet" until an Archon run in
+range matches the factory matcher on its workflow or pack name, or a PR is stamped factory. Then
+it shows the factory runs and merged PRs, and the factory channel appears in every table.
+
+The **Limitations** section says what the numbers cannot tell: past channels are inferred (with
+how many PRs are), past Quay work cannot be told apart from plain-terminal work, Archon history
+starts on the adoption date, and the Archon match rate.
+
+## Events
+
+`~/.productivity/events.yaml` lists moments to relate the numbers to, such as adopting Archon,
+first using Quay or switching models. Each dated entry is a marker on every chart; an entry with
+an empty date shows nowhere until it is given one.
+
+```yaml
+- name: Archon adopted
+  date: 2026-10-09
+  channel: archon
+- name: Software Factory adopted
+  date:
+  channel: factory
+```
+
+`name` is required. `date` is `YYYY-MM-DD`, or empty. `channel` (optional) says the entry marks
+that channel's adoption; one entry per channel, and the `archon` entry's date is where the
+comparison starts. A line that is not `key: value`, a missing name, an unknown key, a malformed
+date or an unknown channel stops the run with exit 2 and a message naming the entry.
 
 ## Settings
 
@@ -187,7 +237,7 @@ tokens per merged PR:
 | `baseline` | `"2026-01-01"` | First day to count, `YYYY-MM-DD`. The charts start here, or at the first merged PR if that is later. |
 | `exclude` | `[]` | Repos to leave out of every number, as `"owner/repo"`. Case does not matter. |
 | `timeZone` | the system zone on first run | IANA zone such as `"America/New_York"`. Weeks are ISO weeks (Monday start) of the merge date in this zone. |
-| `factory` | not set | Optional. The Software Factory matcher used by the stamp hook: `{ "workflows": [...], "packs": [...] }`, lists of name globs. See [HOOK.md](HOOK.md). |
+| `factory` | not set | Optional. The Software Factory matcher, used by the stamp hook and by the report for past Archon runs: `{ "workflows": [...], "packs": [...] }`, lists of name globs. See [HOOK.md](HOOK.md). |
 | `lineCountExclude` | lockfile, generated, vendored and snapshot globs | Optional. Path globs left out of PR line and file counts, replacing the defaults: `*.lock`, `*.lockb`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `go.sum`, `*.min.js`, `*.min.css`, `*.map`, `*.generated.*`, `**/generated/**`, `**/dist/**`, `**/vendor/**`, `**/third_party/**`, `**/node_modules/**`, `**/__snapshots__/**`, `*.snap`. A glob with no `/` matches a file name in any folder; one with a `/` matches from the repo root. `*`, `?`, `**`, `[abc]` and `{a,b}` work; an invalid glob stops the run naming it. |
 | `sweepRoots` | not set | Optional. Folders the hook installer sweeps for existing repos. See [HOOK.md](HOOK.md). |
 

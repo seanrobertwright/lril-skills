@@ -20,8 +20,13 @@
  *   PR's commits that completed before the merge with a failing conclusion. Both are null for a
  *   PR without a `quality` record, because nothing was fetched for it.
  *
- * Rates (qualityRates) are per merged PR: revertRate and followUpRate over every merged PR,
- * reviewRoundsPerPr and failedChecksPerPr over the `detailed` PRs that have a quality record.
+ * - Reopened: the PR closed an issue that was reopened after the merge (the analyzer's `reopened`).
+ * - Human touch-ups: terminal or Quay commits on an agent-channel PR (the analyzer's
+ *   `humanTouchUps`; zero for an inferred PR).
+ *
+ * Rates (qualityRates) are per merged PR: revertRate, followUpRate, reopenRate and touchUpsPerPr
+ * over every merged PR, reviewRoundsPerPr and failedChecksPerPr over the `detailed` PRs that have
+ * a quality record.
  * A rate with no PRs under it is null. PRs are grouped by the week they merged and by channel;
  * a PR whose `channel` is not one of CHANNELS counts as `local` until its channel is known.
  */
@@ -34,14 +39,17 @@ export const CHANNELS = ['factory', 'archon', 'cloud', 'quay', 'terminal', 'loca
 
 /**
  * The rates each quality row carries, in display order. `kind` says how the value reads: `percent`
- * is a share of merged PRs, `perPr` an average per detailed PR. The renderer builds its columns,
+ * is a share of merged PRs, `perPr` an average per PR (see the rates notes at the top for which
+ * PRs each average is over). The renderer builds its columns,
  * its validation and its formatting from this list, so a new signal is added here and in rates().
  */
 export const RATE_FIELDS = [
   { key: 'revertRate', label: 'Reverted', kind: 'percent' },
   { key: 'followUpRate', label: 'Followed up', kind: 'percent' },
+  { key: 'reopenRate', label: 'Closed issue reopened', kind: 'percent' },
   { key: 'reviewRoundsPerPr', label: 'Review rounds per PR', kind: 'perPr' },
   { key: 'failedChecksPerPr', label: 'Failed CI runs per PR', kind: 'perPr' },
+  { key: 'touchUpsPerPr', label: 'Human touch-ups per PR', kind: 'perPr' },
 ];
 
 /** The channel a stored PR is reported under. */
@@ -166,6 +174,8 @@ function rates(rows) {
   const detailed = rows.filter((r) => r.reviewRounds !== null);
   const reverted = rows.filter((r) => r.revertedBy.length > 0).length;
   const followedUp = rows.filter((r) => r.followUps.length > 0).length;
+  const reopened = rows.filter((r) => r.reopened).length;
+  const humanTouchUps = rows.reduce((sum, r) => sum + (r.humanTouchUps ?? 0), 0);
   const reviewRounds = detailed.reduce((sum, r) => sum + r.reviewRounds, 0);
   const failedChecks = detailed.reduce((sum, r) => sum + r.failedChecks, 0);
   return {
@@ -174,6 +184,10 @@ function rates(rows) {
     followedUp,
     revertRate: ratio(reverted, rows.length),
     followUpRate: ratio(followedUp, rows.length),
+    reopened,
+    reopenRate: ratio(reopened, rows.length),
+    humanTouchUps,
+    touchUpsPerPr: ratio(humanTouchUps, rows.length),
     detailed: detailed.length,
     reviewRounds,
     failedChecks,

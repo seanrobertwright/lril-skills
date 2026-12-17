@@ -6,6 +6,7 @@
  * Report model:
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
+ *     events: [{ name, date, week, channel }],  // dated events from events.yaml in the range, oldest first
  *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
  *               reopenedPrs, byChannel, stampedByChannel, stampedPrs, humanTouchUps, weeks, dropped: { 'excluded repo', 'fork sync',
  *               'bad timestamp', 'outside range' } },
@@ -23,6 +24,14 @@
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *     pushes: { total, weeks, repos, recent, dropped },   // direct pushes, see pushes.mjs
  *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
+ *     comparison: { since, from, to, weeks: [week], handsOnHours,  // see comparisonOf; from and to
+ *                                                                   // are null when weeks is empty
+ *                   channels: [{ channel, ...figures }], total: { ...figures } },
+ *       // figures: merged, stamped, perWeek, medianPrTimeHours, medianLeadTimeHours,
+ *       //          issueClosingShare, the RATE_FIELDS rates, prsPerHandsOnHour, tokensPerPr
+ *       // channels: those with a merged PR in the period, in CHANNELS order
+ *     factory: { configured, runs, mergedPrs, stampedPrs },  // runs: Archon runs in range the
+ *       // factory matcher (factory.mjs) matches; no runs and no merged PRs is "no runs yet"
  *   }
  *
  * Quality signals and their rates are defined in quality.mjs. Volume, with files matching the
@@ -53,10 +62,12 @@
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { effortOf } from './effort.mjs';
+import { factoryConfigured, factoryMatcher } from './factory.mjs';
 import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
+import { ARCHON_ADOPTED } from './events.mjs';
 import { DEFAULT_LINE_COUNT_EXCLUDE } from './globs.mjs';
 import { directPushes } from './pushes.mjs';
-import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
+import { CHANNELS, channelOf, qualityFlags, qualityRates, RATE_FIELDS } from './quality.mjs';
 import { volumeCounter } from './volume.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
@@ -120,14 +131,22 @@ export function isImplementRun(run) {
   return IMPLEMENT_RE.test(run.workflow ?? '');
 }
 
-/** A completed implement run with a repo: the runs the match rate counts. */
-function isCompletedImplementRun(run) {
-  return run.status === 'completed' && isImplementRun(run) && Boolean(run.repo);
+/** A completed run with a repo, the only kind of run that can be placed against a PR. */
+function isCompletedRunWithRepo(run) {
+  return run.status === 'completed' && Boolean(run.repo);
 }
 
-/** A completed implement run that names a ticket, the only kind of run that can match a PR. */
-function isMatchableRun(run) {
-  return isCompletedImplementRun(run) && Number.isInteger(run.ticket);
+/** A completed implement run with a repo: the runs the match rate counts. */
+function isCompletedImplementRun(run) {
+  return isCompletedRunWithRepo(run) && isImplementRun(run);
+}
+
+/**
+ * A completed implement or factory run with a repo that names a ticket, the only kind of run
+ * that can match a PR.
+ */
+function isMatchableRun(run, isFactory) {
+  return isCompletedRunWithRepo(run) && (isImplementRun(run) || isFactory(run)) && Number.isInteger(run.ticket);
 }
 
 /** A repo name compared case-insensitively, as GitHub does. */
@@ -147,16 +166,16 @@ function archonTranscriptBranches(transcripts) {
   return keys;
 }
 
-/** Completed implement runs by `repo + ticket`, each with its start time. */
-function runsByTicket(archonRuns) {
+/** Matchable runs by `repo + ticket`, each with its start time and whether it is a factory run. */
+function runsByTicket(archonRuns, isFactory) {
   const index = new Map();
   for (const run of archonRuns) {
-    if (!isMatchableRun(run)) continue;
+    if (!isMatchableRun(run, isFactory)) continue;
     const startedMs = parseTimestamp(run.startedAt);
     if (startedMs === null) continue;
     const k = repoRefKey(run.repo, run.ticket);
     if (!index.has(k)) index.set(k, []);
-    index.get(k).push({ id: run.id, startedMs });
+    index.get(k).push({ id: run.id, startedMs, factory: isFactory(run) });
   }
   return index;
 }
@@ -172,15 +191,15 @@ function prTickets(pr) {
   return tickets;
 }
 
-/** Ids of the runs that match a PR by repo and ticket and started before it merged. */
+/** The runs (`{ id, factory }`) that match a PR by repo and ticket and started before it merged. */
 function matchingRuns(pr, mergedMs, runIndex) {
-  const ids = [];
+  const runs = [];
   for (const ticket of prTickets(pr)) {
     for (const run of runIndex.get(repoRefKey(pr.repo, ticket)) ?? []) {
-      if (run.startedMs <= mergedMs) ids.push(run.id);
+      if (run.startedMs <= mergedMs) runs.push(run);
     }
   }
-  return ids;
+  return runs;
 }
 
 /**
@@ -260,12 +279,14 @@ function inferChannel(pr, matchedRuns, evidence) {
 
 /**
  * An unstamped PR's channel and what it was inferred from, by the first rule that applies:
+ *   0. a factory run in the PR's repo matched its ticket  -> factory
  *   1. an Archon run in the PR's repo matched its ticket   -> archon
  *   2. an Archon-worktree transcript was on the PR's head  -> archon
  *   3. a `Claude-Session: claude.ai/code/...` trailer      -> cloud
  *   4. otherwise                                           -> local (terminal or Quay)
  */
 function inferredSource(pr, matchedRuns, { transcriptBranches }) {
+  if (matchedRuns.some((run) => run.factory)) return { channel: 'factory', inferredFrom: 'factory run' };
   if (matchedRuns.length) return { channel: 'archon', inferredFrom: 'archon run' };
   if (pr.headRef && transcriptBranches.has(repoRefKey(pr.repo, pr.headRef))) {
     return { channel: 'archon', inferredFrom: 'archon transcript' };
@@ -301,11 +322,69 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
+/**
+ * The dated events whose date falls in the chart range, oldest first, each with its ISO week.
+ * An undated event is left out until it is given a date.
+ */
+function datedEvents(events, from, to) {
+  return events
+    .filter((e) => e.date !== null && e.date >= from && e.date <= to)
+    .map((e) => ({ name: e.name, date: e.date, week: isoWeekOfDate(e.date), channel: e.channel ?? null }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The same-period comparison: every channel measured over the same weeks, the whole ISO weeks
+ * that start on or after Archon was adopted (the `archon` entry's date in events.yaml, or
+ * ARCHON_ADOPTED when it has none). The week Archon arrived in is left out, because part of it
+ * came before. See the model notes at the top for the shape. `effortInputs` are effortOf's
+ * inputs besides the PRs and weeks.
+ */
+function comparisonOf({ rows, weeks, events, effortInputs }) {
+  const { config, todayDate } = effortInputs;
+  const since = events.find((e) => e.channel === 'archon' && e.date !== null)?.date ?? ARCHON_ADOPTED;
+  const periodWeeks = weeks.filter((w) => w.start >= since);
+  const inPeriod = new Set(periodWeeks.map((w) => w.week));
+  const periodRows = rows.filter((r) => inPeriod.has(r.week));
+  const periodConfig = { ...config, baseline: periodWeeks.length ? periodWeeks[0].start : since };
+  const effort = effortOf({ ...effortInputs, prs: periodRows, config: periodConfig });
+  const quality = qualityRates(periodRows, []);
+  const figures = (prs, rates, leverage) => {
+    const linkage = linkageSummary(prs);
+    return {
+      merged: prs.length,
+      stamped: prs.filter((pr) => pr.confidence === Confidence.STAMPED).length,
+      perWeek: periodWeeks.length ? prs.length / periodWeeks.length : null,
+      medianPrTimeHours: median(prs.map((pr) => pr.prTimeHours)),
+      medianLeadTimeHours: linkage.medianLeadTimeHours,
+      issueClosingShare: prs.length ? linkage.issueClosingPrs / prs.length : null,
+      ...Object.fromEntries(RATE_FIELDS.map(({ key }) => [key, rates[key]])),
+      prsPerHandsOnHour: leverage.prsPerHandsOnHour,
+      tokensPerPr: leverage.tokensPerPr,
+    };
+  };
+  const channels = quality.channels.map((rates) => {
+    const prs = periodRows.filter((r) => r.channel === rates.channel);
+    const leverage = effort.channels.find((c) => c.channel === rates.channel);
+    return { channel: rates.channel, ...figures(prs, rates, leverage) };
+  });
+  return {
+    since,
+    from: periodWeeks.length ? periodWeeks[0].start : null,
+    to: periodWeeks.length ? todayDate : null,
+    weeks: periodWeeks.map((w) => w.week),
+    handsOnHours: effort.handsOnHours,
+    channels,
+    total: figures(periodRows, quality.totals, effort.total),
+  };
+}
+
 export function analyze({
   prs,
   commits = [],
   pushes = [],
   config,
+  events = [],
   todayDate,
   archonRuns = [],
   archonProblem = null,
@@ -313,7 +392,8 @@ export function analyze({
   sessions = [],
 }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
-  const runIndex = runsByTicket(archonRuns);
+  const isFactory = factoryMatcher(config);
+  const runIndex = runsByTicket(archonRuns, isFactory);
   // The config loader fills in the default list; a hand-built config may leave it out.
   const lineCountExclude = config.lineCountExclude ?? DEFAULT_LINE_COUNT_EXCLUDE;
   const volumeOf = volumeCounter(lineCountExclude);
@@ -339,7 +419,7 @@ export function analyze({
       continue;
     }
     const matchedRuns = matchingRuns(pr, merged, runIndex);
-    for (const id of matchedRuns) matchedIds.add(id);
+    for (const run of matchedRuns) matchedIds.add(run.id);
     counted.push({
       id: pr.id,
       repo: pr.repo,
@@ -401,9 +481,12 @@ export function analyze({
   const pushBucket = directPushes({ pushes, config, mergeCommits, range: { from, to: todayDate }, weeks });
 
   const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
+  const effortInputs = { sessions, archonRuns, archonProblem, config, todayDate, isFactory };
+  const comparison = comparisonOf({ rows, weeks, events, effortInputs });
 
   return {
     range: { from, to: todayDate, timeZone },
+    events: datedEvents(events, from, todayDate),
     totals: {
       mergedPrs: counted.length,
       medianPrTimeHours: median(counted.map((pr) => pr.prTimeHours)),
@@ -426,6 +509,13 @@ export function analyze({
     lineCounts: { exclude: lineCountExclude, measuredPrs: rows.filter((pr) => pr.volume !== null).length },
     quality: qualityRates(rows, weeks),
     pushes: pushBucket,
-    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
+    effort: effortOf({ ...effortInputs, prs: rows, weeks }),
+    comparison,
+    factory: {
+      configured: factoryConfigured(config),
+      runs: archonRuns.filter((run) => isFactory(run) && runCounts(run, config, todayDate)).length,
+      mergedPrs: channelCounts(counted).factory,
+      stampedPrs: stampedByChannel.factory,
+    },
   };
 }

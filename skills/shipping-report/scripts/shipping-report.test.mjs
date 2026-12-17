@@ -233,6 +233,26 @@ describe('main', () => {
       assert.match(offline.summary, /- Quality: 100% reverted/);
     }));
 
+  it('shows the Software Factory as "no runs yet" until a recorded Archon run matches the factory matcher', () =>
+    withHome((dir) => {
+      const recorded = fs.readFileSync(new URL('./fixtures/archon-runs.json', import.meta.url), 'utf8');
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: () => recorded, projects: path.join(dir, 'no-projects'), nowMs: parseTimestamp('2026-12-20T12:00:00Z'), log: () => {} };
+
+      writeConfig(dir, { baseline: '2026-10-01', exclude: [], timeZone: 'UTC' });
+      const before = main(['--offline'], opts);
+      assert.match(fs.readFileSync(before.htmlPath, 'utf8'), /Software Factory: no runs yet/);
+      assert.match(before.summary, /^- Software Factory: no runs yet$/m);
+
+      writeConfig(dir, { baseline: '2026-10-01', exclude: [], timeZone: 'UTC', factory: { packs: ['octo.lril-sdlc'] } });
+      const after = main(['--offline'], opts);
+      const runs = after.model.factory.runs;
+      assert.ok(runs > 0, 'the recorded runs from the octo.lril-sdlc pack match');
+      const html = fs.readFileSync(after.htmlPath, 'utf8');
+      assert.doesNotMatch(html, /no runs yet/);
+      assert.match(html, new RegExp(`${runs} factory runs?; 0 merged PRs`));
+      assert.match(after.summary, new RegExp(`^- Software Factory: ${runs} factory runs?, 0 merged PRs$`, 'm'));
+    }));
+
   it('reports PR volume without lockfiles, and direct pushes apart from every PR number', () =>
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
@@ -271,6 +291,15 @@ describe('main', () => {
       assert.ok(fs.existsSync(path.join(dir, 'config.json')));
       assert.match(logs[0], /^Created .*config\.json with default settings\.$/);
     }));
+
+  it('seeds events.yaml on first run and says so', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-01-01', exclude: [], timeZone: 'UTC' });
+      const logs = [];
+      main(['--offline'], { env: { SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir }, archon: noArchon, nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: (m) => logs.push(m) });
+      assert.ok(fs.existsSync(path.join(dir, 'events.yaml')));
+      assert.ok(logs.some((m) => /^Created .*events\.yaml with Archon adoption \(2026-10-09\) and an undated Software Factory entry\.$/.test(m)));
+    }));
 });
 
 describe('command line', () => {
@@ -283,6 +312,17 @@ describe('command line', () => {
       });
       assert.equal(res.status, 2);
       assert.match(res.stderr, /baseline: "2026-02-30" is not a real date/);
+      assert.ok(!fs.existsSync(path.join(dir, 'reports')));
+    }));
+
+  it('stops on a malformed events.yaml, naming the entry, before writing a report', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-01-01', exclude: [], timeZone: 'UTC' });
+      fs.writeFileSync(path.join(dir, 'events.yaml'), '- name: Archon adopted\n  date: 2026-10-09\n- name: Quay first used\n  date: 2026-09-31\n');
+      const res = spawnSync(process.execPath, [SCRIPT, '--offline'], { env: cliEnv(dir), encoding: 'utf8' });
+      assert.equal(res.status, 2);
+      assert.match(res.stderr, /events\.yaml is not valid/);
+      assert.match(res.stderr, /entry 2 \("Quay first used"\): date "2026-09-31" is not a real date/);
       assert.ok(!fs.existsSync(path.join(dir, 'reports')));
     }));
 
