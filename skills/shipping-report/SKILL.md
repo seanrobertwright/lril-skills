@@ -9,8 +9,9 @@ Count delivered work, not activity. The headline is merged pull requests per wee
 (opened to merged) beside it. Each PR is linked to the issues it closes: issue-closing PRs (planned
 work) and PRs with no linked issue (labelled "no issue") are shown separately, and both count as
 shipped. Issue-closing PRs also get a lead time, from the earliest linked issue opened to the PR
-merged, and a PR whose closed issue was reopened after it merged is flagged. Lines of code and commit counts are left out on purpose: they grow
-with how verbose an agent is, not with what shipped.
+merged, and a PR whose closed issue was reopened after it merged is flagged. Lines of code and
+commit counts are left out on purpose: they grow with how verbose an agent is, not with what
+shipped.
 
 One script does the work. You run it, read its output, and pass the summary on.
 
