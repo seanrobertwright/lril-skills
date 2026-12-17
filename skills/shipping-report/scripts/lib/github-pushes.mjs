@@ -50,7 +50,7 @@ const HISTORY_QUERY = `query($owner: String!, $name: String!, $author: ID!, $sin
             pageInfo { hasNextPage endCursor }
             nodes {
               oid committedDate messageHeadline url
-              associatedPullRequests(first: ${ASSOCIATED_PRS}) { nodes { number merged } }
+              associatedPullRequests(first: ${ASSOCIATED_PRS}) { pageInfo { hasNextPage endCursor } nodes { number merged } }
             }
           }
         }
@@ -58,6 +58,31 @@ const HISTORY_QUERY = `query($owner: String!, $name: String!, $author: ID!, $sin
     }
   }
 }`;
+
+const COMMIT_PRS_QUERY = `query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        associatedPullRequests(first: ${PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { number merged } }
+      }
+    }
+  }
+}`;
+
+/**
+ * Whether a merged PR carries commit `c`. The history query lists only the first few PRs of each
+ * commit; when none of those is merged and there are more, the rest are paged through, so a commit
+ * from a merged PR is never taken for a direct push.
+ */
+function carriedByMergedPr(run, owner, name, c) {
+  let prs = c.associatedPullRequests;
+  for (;;) {
+    if ((prs?.nodes ?? []).some((p) => p?.merged)) return true;
+    if (!prs?.pageInfo?.hasNextPage) return false;
+    const data = graphql(run, COMMIT_PRS_QUERY, { owner, name, oid: c.oid, after: prs.pageInfo.endCursor });
+    prs = data.repository?.object?.associatedPullRequests;
+  }
+}
 
 /** The viewer's id and their own non-fork repos with a default branch pushed on or after `sinceDate`. */
 function ownedRepos(run, sinceDate, config) {
@@ -96,7 +121,7 @@ function repoPushes(run, { repo, branch }, author, sinceDate, untilDate) {
     const history = data.repository?.defaultBranchRef?.target?.history;
     if (!history) return pushes;
     for (const c of history.nodes ?? []) {
-      if (!c?.oid || (c.associatedPullRequests?.nodes ?? []).some((p) => p?.merged)) continue;
+      if (!c?.oid || carriedByMergedPr(run, owner, name, c)) continue;
       pushes.push({
         id: `${repo}@${c.oid}`,
         repo,
