@@ -26,22 +26,29 @@ The script:
 
 - creates `~/.productivity/config.json` with defaults on the first run and says so on stderr
 - searches GitHub for merged PRs the signed-in user authored, in any repo, one calendar month per
-  search from the baseline date to today, widened by a day at each end because GitHub's dates are
-  UTC (a month over GitHub's 1,000-result cap is split further)
+  search, widened by a day at each end because GitHub's dates are UTC (a month over GitHub's
+  1,000-result cap is split further). The first run searches from the baseline date; later runs
+  search only from the date the last run reached, kept in `~/.productivity/cursors.json`
 - drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
   upstream merged into it)
-- stores the PRs in `~/.productivity/prs.jsonl`
+- asks GitHub for the details (head branch, size) of each PR it has not stored before, so a run
+  with no new merges makes no PR-detail calls
+- stores the PRs in `~/.productivity/prs.jsonl` after each month, writing to a temporary file and
+  renaming it, so a run that is interrupted keeps what it fetched and never leaves a broken file
+- waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
+  so on stderr
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
-A full search from 2026-01-01 takes under a minute. Add `--offline` to report from the stored PRs
-without searching GitHub.
+The first run is the slow one: it makes one PR-detail call per merged PR, and may sit out a rate
+limit. Later runs fetch only what is new. If a run stops partway, run it again; it resumes where it
+stopped. Add `--offline` to report from the stored PRs without searching GitHub.
 
 | Exit code | Meaning | What you do |
 |---|---|---|
 | 0 | Done | Go to step 3. |
 | 2 | Bad config or bad argument | Show the user stderr as it is. It names each key and its problem. Offer to fix `config.json`, then run again. |
-| 1 | Anything else (`gh` failed, rate limit, network) | Show the error in one sentence and stop. |
+| 1 | Anything else (`gh` failed, still rate limited after ten retries, network) | Show the error in one sentence and stop. Running again later resumes from where it stopped. |
 
 ## 3. Report back
 
