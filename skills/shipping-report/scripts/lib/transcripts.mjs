@@ -78,12 +78,13 @@ export function readArchonTranscripts(projects = projectsDir()) {
       .filter((f) => f.isFile() && f.name.endsWith('.jsonl'))
       .map((f) => path.join(dir, f.name))
       .sort();
-    let archon = null;
+    // Unknown until the first session with a cwd says whether this folder is an Archon worktree.
+    let folderIsArchonWorktree = null;
     for (const file of files) {
       const session = readSession(file);
       if (session.cwd === null) continue;
-      if (archon === null) archon = archonWorktreeRepo(session.cwd) !== null;
-      if (!archon) break;
+      if (folderIsArchonWorktree === null) folderIsArchonWorktree = archonWorktreeRepo(session.cwd) !== null;
+      if (!folderIsArchonWorktree) break;
       found.push(session);
     }
   }

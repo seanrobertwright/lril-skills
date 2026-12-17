@@ -85,18 +85,20 @@ function ticketFromMessage(message) {
   return match ? issueNumber(match[1]) : null;
 }
 
-function count(value) {
+/** A finite number of zero or more, or null for anything else. */
+function nonNegativeOrNull(value) {
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function timestamp(value) {
+/** The timestamp string unchanged when the date helper can parse it, otherwise null. */
+function parsableTimestampOrNull(value) {
   return parseTimestamp(value) === null ? null : value;
 }
 
 function toRecord(raw) {
   const meta = raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {};
-  const input = count(meta.total_tokens_in);
-  const output = count(meta.total_tokens_out);
+  const input = nonNegativeOrNull(meta.total_tokens_in);
+  const output = nonNegativeOrNull(meta.total_tokens_out);
   return {
     id: String(raw.id),
     repo: typeof raw.codebase_name === 'string' && raw.codebase_name.includes('/') ? raw.codebase_name : null,
@@ -104,18 +106,18 @@ function toRecord(raw) {
     status: String(raw.status ?? ''),
     outcome: typeof raw.outcome === 'string' ? raw.outcome : null,
     ticket: ticketFromInput(meta.inputs?.ticket) ?? ticketFromMessage(raw.user_message),
-    startedAt: timestamp(raw.started_at),
-    finishedAt: timestamp(raw.completed_at),
+    startedAt: parsableTimestampOrNull(raw.started_at),
+    finishedAt: parsableTimestampOrNull(raw.completed_at),
     tokens:
       input === null && output === null
         ? null
         : {
             input: input ?? 0,
             output: output ?? 0,
-            cacheRead: count(meta.total_cache_read_tokens) ?? 0,
-            cacheWrite: count(meta.total_cache_write_tokens) ?? 0,
+            cacheRead: nonNegativeOrNull(meta.total_cache_read_tokens) ?? 0,
+            cacheWrite: nonNegativeOrNull(meta.total_cache_write_tokens) ?? 0,
           },
-    costUsd: count(meta.total_cost_usd),
+    costUsd: nonNegativeOrNull(meta.total_cost_usd),
   };
 }
 
