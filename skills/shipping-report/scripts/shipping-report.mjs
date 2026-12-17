@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 /**
- * shipping-report: collect merged PRs from GitHub, store them, analyze them, and write a dashboard.
+ * shipping-report: collect merged PRs from GitHub (with the quality detail of any PR not fetched
+ * before) and the revert commits pushed straight to a branch, store them, analyze them, and write
+ * a dashboard.
  *
  *     node shipping-report.mjs             fetch from GitHub, then report
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
  *
- * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl, and one
- * dashboard per run in reports/. Archon's run history (`archon workflow runs`, run from the
- * current folder) and Claude Code sessions in Archon worktrees are read fresh on every run,
- * offline included, to infer each PR's channel. The chat summary goes to stdout; progress goes
- * to stderr. Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
+ * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
+ * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
+ * what is new), and one dashboard per run in reports/. Archon's run history (`archon workflow
+ * runs`, run from the current folder) and Claude Code sessions in Archon worktrees are read fresh
+ * on every run, offline included, to infer each PR's channel. The chat summary goes to stdout;
+ * progress goes to stderr. Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
 import fs from 'node:fs';
@@ -20,9 +23,11 @@ import { analyze } from './lib/analyze.mjs';
 import { ArchonUnavailable, archonRunner, readArchonRuns } from './lib/archon.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
-import { fetchMergedPrs } from './lib/github.mjs';
+import { collect } from './lib/collect.mjs';
+import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.mjs';
+import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
-import { readPrs, savePrs } from './lib/store.mjs';
+import { readPrs, readRevertCommits } from './lib/store.mjs';
 import { projectsDir, readArchonTranscripts } from './lib/transcripts.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline]';
@@ -55,7 +60,7 @@ export function main(
   argv,
   {
     env = process.env,
-    run,
+    run = ghRunner,
     archon = archonRunner(process.cwd()),
     projects = projectsDir(env),
     nowMs = Date.now(),
@@ -69,17 +74,33 @@ export function main(
   const todayDate = today(config.timeZone, nowMs);
 
   if (!opts.offline) {
-    log(`Searching GitHub for merged PRs from ${config.baseline} to ${todayDate}, one month at a time...`);
-    const fetched = fetchMergedPrs({ config, todayDate, ...(run ? { run } : {}) });
-    savePrs(dir, fetched.prs);
-    log(`Found ${fetched.prs.length} PRs across ${fetched.queries.length} date ranges.`);
+    log(`Searching GitHub for PRs merged since the last run (baseline ${config.baseline}), one month at a time...`);
+    const gh = withBackoff(run, { log });
+    const login = currentLogin(gh);
+    const { github, reverts } = collect({
+      dir,
+      readers: [
+        githubReader({
+          config,
+          todayDate,
+          nowMs,
+          run,
+          login,
+          backoff: { log },
+          // Quality detail for each new PR, read before its month is saved.
+          enrich: (prs, readerGh) => addQuality({ prs, stored: [], run: readerGh, log }),
+        }),
+        revertCommitsReader({ config, todayDate, run: gh, login, log }),
+      ],
+    });
+    log(`Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored.`);
   }
 
   log('Reading Archon runs and Claude Code sessions in Archon worktrees...');
   const { archonRuns, archonProblem } = archonHistory(archon, log);
   const transcripts = readArchonTranscripts(projects);
 
-  const model = analyze({ prs: readPrs(dir), config, todayDate, archonRuns, archonProblem, transcripts });
+  const model = analyze({ prs: readPrs(dir), commits: readRevertCommits(dir), config, todayDate, archonRuns, archonProblem, transcripts });
   const reports = path.join(dir, 'reports');
   fs.mkdirSync(reports, { recursive: true });
   const htmlPath = path.join(reports, `shipping-report-${fileStamp(nowMs)}.html`);

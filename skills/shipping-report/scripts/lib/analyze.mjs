@@ -1,7 +1,7 @@
 /**
- * The analyzer: a pure function from a snapshot of stored PRs, Archon runs and Claude Code
- * transcripts, plus the config, to a report model. It reads no files and no clock; `todayDate`
- * is passed in.
+ * The analyzer: a pure function from a snapshot of stored PRs, revert commits, Archon runs and
+ * Claude Code transcripts, plus the config, to a report model. It reads no files and no clock;
+ * `todayDate` is passed in.
  *
  * Report model:
  *   {
@@ -15,8 +15,13 @@
  *               total: { completedRuns, matchedRuns, rate } } },
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
- *                channel, inferredFrom, confidence }],                    // newest first
+ *                channel, inferredFrom, confidence,
+ *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
+ *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
+ *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *   }
+ *
+ * Quality signals and their rates are defined in quality.mjs.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
@@ -31,6 +36,7 @@
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { exclusionReason } from './filters.mjs';
+import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -53,7 +59,7 @@ export function median(values) {
  * Every channel, highest priority first. `local` is only for inferred past PRs, where terminal
  * and Quay work cannot be told apart.
  */
-export const CHANNELS = ['factory', 'archon', 'cloud', 'quay', 'terminal', 'local'];
+export { CHANNELS };
 
 function channelCounts(prs) {
   const counts = Object.fromEntries(CHANNELS.map((c) => [c, 0]));
@@ -215,7 +221,7 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
+export function analyze({ prs, commits = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
   const { timeZone, baseline } = config;
@@ -253,6 +259,8 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
       mergedDate,
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
+      channel: channelOf(pr),
+      quality: pr.quality ?? null,
       ...linkage(pr.closingIssues, merged),
       ...inferChannel(pr, matchedRuns, evidence),
       confidence: 'inferred',
@@ -262,6 +270,11 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
   counted.sort((a, b) => b.mergedMs - a.mergedMs || a.id.localeCompare(b.id));
   const firstMerge = counted.length ? counted[counted.length - 1].mergedDate : null;
   const from = firstMerge && firstMerge > baseline ? firstMerge : baseline;
+
+  const flags = qualityFlags(
+    counted,
+    commits.filter((c) => !exclusionReason(c, config)),
+  );
 
   const byWeek = new Map();
   for (const pr of counted) {
@@ -287,6 +300,8 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
           };
         });
 
+  const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
+
   return {
     range: { from, to: todayDate, timeZone },
     totals: {
@@ -304,6 +319,7 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
       problem: archonProblem,
       matchRate: archonMatchRate(archonProblem === null ? archonRuns : [], matchedIds, config, todayDate),
     },
-    prs: counted.map(({ mergedMs, ...rest }) => rest),
+    prs: rows,
+    quality: qualityRates(rows, weeks),
   };
 }

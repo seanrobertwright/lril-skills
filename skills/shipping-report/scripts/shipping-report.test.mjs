@@ -41,9 +41,24 @@ function cliEnv(dir) {
   return { ...env, SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir };
 }
 
-function fakeGh() {
+function fakeGh(calls = [], revertCommits = []) {
   return (args) => {
+    calls.push(args);
     if (args[0] === 'api' && args[1] === 'user') return 'me\n';
+    if (args.includes('search/commits')) {
+      return JSON.stringify({ total_count: revertCommits.length, incomplete_results: false, items: revertCommits });
+    }
+    if (args.some((a) => a.startsWith('number='))) {
+      const pullRequest = {
+        author: { login: 'me' },
+        body: '',
+        mergeCommit: { oid: 'abcdef1234567890abcdef1234567890abcdef12' },
+        files: { nodes: [{ path: 'a.js' }] },
+        reviews: { nodes: [{ author: { login: 'alice' }, state: 'APPROVED', submittedAt: '2026-03-02T03:00:00Z' }] },
+        commits: { nodes: [] },
+      };
+      return JSON.stringify({ data: { repository: { pullRequest } } });
+    }
     const q = args.find((a) => a.startsWith('q='));
     const nodes = q.includes('merged:2026-03-01..')
       ? [
@@ -149,6 +164,38 @@ describe('main', () => {
       });
       assert.equal(result.model.archon.available, false);
       assert.ok(logs.some((m) => /Archon runs not read: the archon command is not installed/.test(m)));
+    }));
+
+  it('stores quality detail once and reports it', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const calls = [];
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects: path.join(dir, 'no-projects'), run: fakeGh(calls), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
+      const first = main([], opts);
+      assert.equal(readPrs(dir)[0].quality.files[0], 'a.js');
+      assert.equal(first.model.quality.totals.reviewRoundsPerPr, 1);
+      assert.ok(fs.readFileSync(first.htmlPath, 'utf8').includes('<h2>Quality</h2>'));
+      assert.match(first.summary, /- Quality: 0% reverted/);
+      const detailCalls = () => calls.filter((a) => a.some((x) => x.startsWith('number='))).length;
+      assert.equal(detailCalls(), 1);
+      main([], opts);
+      assert.equal(detailCalls(), 1);
+    }));
+
+  it('stores revert commits pushed straight to a branch and reports them, offline too', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const revert = {
+        sha: 'feed123',
+        repository: { full_name: 'acme/app' },
+        commit: { message: 'Revert "bold (#7)"\n\nThis reverts commit 1234567.', committer: { date: '2026-03-03T00:00:00Z' } },
+      };
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects: path.join(dir, 'no-projects'), run: fakeGh([], [revert]), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
+      const online = main([], opts);
+      assert.deepEqual(online.model.prs[0].revertedBy, ['acme/app@feed123']);
+      const offline = main(['--offline'], opts);
+      assert.deepEqual(offline.model.prs[0].revertedBy, ['acme/app@feed123']);
+      assert.match(offline.summary, /- Quality: 100% reverted/);
     }));
 
   it('creates the default config on first run', () =>
