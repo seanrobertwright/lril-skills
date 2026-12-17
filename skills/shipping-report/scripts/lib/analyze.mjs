@@ -5,14 +5,21 @@
  * Report model:
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
- *     totals: { mergedPrs, medianPrTimeHours, weeks, dropped: { 'excluded repo', 'fork sync',
- *               'bad timestamp', 'outside range' } },
- *     weeks:  [{ week, start, merged, medianPrTimeHours }],   // every ISO week in range, oldest first
- *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours }],  // newest first
+ *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
+ *               reopenedPrs, weeks, dropped: { 'excluded repo', 'fork sync', 'bad timestamp',
+ *               'outside range' } },
+ *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosing, noIssue, issueClosingShare,
+ *                medianLeadTimeHours }],                      // every ISO week in range, oldest first
+ *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
+ *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours }],
+ *                                                             // newest first
  *   }
  *
- * PR time is PR opened to PR merged, in hours. Weeks are ISO weeks of the merge's wall-clock date
- * in the configured time zone.
+ * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
+ * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
+ * issue is still counted as shipped and carries `noIssue: true`. `issueClosingShare` is the
+ * fraction of a week's merged PRs that close an issue, or null for a week with none merged.
+ * Weeks are ISO weeks of the merge's wall-clock date in the configured time zone.
  */
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
@@ -23,6 +30,33 @@ export function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * The issues a PR closes, each marked `reopened` when it was reopened after the PR merged, and
+ * the PR's lead time: from the earliest linked issue opened to the PR
+ * merged. An issue opened after the merge, or with an unreadable timestamp, gives no lead time.
+ */
+function linkage(closingIssues, mergedMs) {
+  const linked = Array.isArray(closingIssues) ? closingIssues : [];
+  const issues = linked.map((issue) => {
+    const reopenedMs = parseTimestamp(issue.reopenedAt);
+    return {
+      repo: issue.repo,
+      number: issue.number,
+      url: issue.url,
+      reopened: reopenedMs !== null && reopenedMs > mergedMs,
+    };
+  });
+  const opened = linked
+    .map((issue) => parseTimestamp(issue.createdAt))
+    .filter((ms) => ms !== null && ms <= mergedMs);
+  return {
+    issues,
+    noIssue: issues.length === 0,
+    reopened: issues.some((issue) => issue.reopened),
+    leadTimeHours: opened.length ? hoursBetween(Math.min(...opened), mergedMs) : null,
+  };
 }
 
 export function analyze({ prs, config, todayDate }) {
@@ -58,6 +92,7 @@ export function analyze({ prs, config, todayDate }) {
       mergedDate,
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
+      ...linkage(pr.closingIssues, merged),
     });
   }
 
@@ -68,14 +103,24 @@ export function analyze({ prs, config, todayDate }) {
   const byWeek = new Map();
   for (const pr of counted) {
     if (!byWeek.has(pr.week)) byWeek.set(pr.week, []);
-    byWeek.get(pr.week).push(pr.prTimeHours);
+    byWeek.get(pr.week).push(pr);
   }
   const weeks =
     from > todayDate
       ? []
       : weekRange(isoWeekOfDate(from), isoWeekOfDate(todayDate)).map((week) => {
-          const times = byWeek.get(week) ?? [];
-          return { week, start: weekStart(week), merged: times.length, medianPrTimeHours: median(times) };
+          const merged = byWeek.get(week) ?? [];
+          const issueClosing = merged.filter((pr) => !pr.noIssue).length;
+          return {
+            week,
+            start: weekStart(week),
+            merged: merged.length,
+            medianPrTimeHours: median(merged.map((pr) => pr.prTimeHours)),
+            issueClosing,
+            noIssue: merged.length - issueClosing,
+            issueClosingShare: merged.length ? issueClosing / merged.length : null,
+            medianLeadTimeHours: median(merged.map((pr) => pr.leadTimeHours).filter((h) => h !== null)),
+          };
         });
 
   return {
@@ -83,6 +128,10 @@ export function analyze({ prs, config, todayDate }) {
     totals: {
       mergedPrs: counted.length,
       medianPrTimeHours: median(counted.map((pr) => pr.prTimeHours)),
+      issueClosingPrs: counted.filter((pr) => !pr.noIssue).length,
+      noIssuePrs: counted.filter((pr) => pr.noIssue).length,
+      reopenedPrs: counted.filter((pr) => pr.reopened).length,
+      medianLeadTimeHours: median(counted.map((pr) => pr.leadTimeHours).filter((h) => h !== null)),
       weeks: weeks.length,
       dropped,
     },
