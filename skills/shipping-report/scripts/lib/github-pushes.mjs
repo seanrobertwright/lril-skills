@@ -23,7 +23,8 @@
  */
 
 import { addDays, dateInZone, parseTimestamp } from './dates.mjs';
-import { ghRunner } from './github.mjs';
+import { isExcludedRepo } from './filters.mjs';
+import { ghRunner, graphql } from './github.mjs';
 import { PUSHES_FILE } from './store.mjs';
 
 const PAGE = 100;
@@ -58,14 +59,6 @@ const HISTORY_QUERY = `query($owner: String!, $name: String!, $author: ID!, $sin
   }
 }`;
 
-function graphql(run, query, vars) {
-  const args = ['api', 'graphql', '-f', `query=${query}`];
-  for (const [key, value] of Object.entries(vars)) if (value !== null && value !== undefined) args.push('-f', `${key}=${value}`);
-  const body = JSON.parse(run(args));
-  if (body.errors?.length) throw new Error(body.errors.map((e) => e.message).join('; '));
-  return body.data;
-}
-
 /** The viewer's id and their own non-fork repos with a default branch pushed on or after `sinceDate`. */
 function ownedRepos(run, sinceDate, config) {
   const repos = [];
@@ -78,7 +71,7 @@ function ownedRepos(run, sinceDate, config) {
       const pushedMs = parseTimestamp(repo.pushedAt);
       if (pushedMs !== null && dateInZone(pushedMs, 'UTC') < sinceDate) return { viewerId, repos };
       if (!repo.defaultBranchRef?.name) continue;
-      if (config.exclude.includes(repo.nameWithOwner.toLowerCase())) continue;
+      if (isExcludedRepo(repo.nameWithOwner, config)) continue;
       repos.push({ repo: repo.nameWithOwner, branch: repo.defaultBranchRef.name });
     }
     if (!viewer.repositories.pageInfo.hasNextPage) return { viewerId, repos };

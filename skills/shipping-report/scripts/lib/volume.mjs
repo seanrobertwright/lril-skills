@@ -4,21 +4,21 @@
  *
  * A stored PR may carry `volume` as the GitHub volume reader stores it (see github-volume.mjs):
  *   { commits, additions, deletions, changedFiles, files: [{ path, additions, deletions }] }
- * where the totals cover the whole PR and `files` lists at most the first page of its files.
+ * where the totals cover the whole PR and `files` lists its changed files.
  *
  * Line and file counts leave out every listed file matching the `lineCountExclude` globs: the
  * matching files' lines are taken off the PR's totals, and they are not counted as changed files.
- * A file past the listed page cannot be matched, so its lines stay in.
+ * A changed file missing from `files` (GitHub listing fewer than `changedFiles`) cannot be
+ * matched, so its lines stay in.
  */
 
-import { DEFAULT_LINE_COUNT_EXCLUDE, pathMatcher } from './globs.mjs';
+import { pathMatcher } from './globs.mjs';
 
-const count = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
+/** True for a non-negative integer. */
+export const isCount = (n) => Number.isInteger(n) && n >= 0;
 
-/** The globs in effect: the config's list, or the defaults for a config that predates the key. */
-export function lineCountGlobs(config) {
-  return config.lineCountExclude ?? [...DEFAULT_LINE_COUNT_EXCLUDE];
-}
+/** `n` when it is a non-negative integer, otherwise 0. */
+export const count = (n) => (isCount(n) ? n : 0);
 
 /**
  * `volumeOf(pr)` for the given globs: `{ commits, additions, deletions, files, excludedFiles }`,

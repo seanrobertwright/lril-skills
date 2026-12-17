@@ -157,6 +157,43 @@ export function withBackoff(run, { sleep = sleepSync, clock = Date.now, log = ()
   };
 }
 
+/** GitHub answered a GraphQL call with errors; the message joins theirs. */
+export class GraphqlError extends Error {}
+
+/** The GraphQL error messages in a response body, or null when it holds none or is not JSON. */
+function graphqlErrorMessages(text) {
+  try {
+    const errors = JSON.parse(text)?.errors;
+    return Array.isArray(errors) && errors.length ? errors.map((e) => e.message).join('; ') : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Run one GraphQL query through `run` and return its `data`. Each var that is not null or
+ * undefined is passed to gh, a number with `-F` (typed) and anything else with `-f` (a string).
+ * Throws GraphqlError when the response carries errors, including when gh exits non-zero and
+ * keeps the error body on the thrown error's stdout; any other failure is rethrown as it is.
+ */
+export function graphql(run, query, vars = {}) {
+  const args = ['api', 'graphql', '-f', `query=${query}`];
+  for (const [key, value] of Object.entries(vars)) {
+    if (value !== null && value !== undefined) args.push(typeof value === 'number' ? '-F' : '-f', `${key}=${value}`);
+  }
+  let text;
+  try {
+    text = run(args);
+  } catch (err) {
+    const errors = graphqlErrorMessages(String(err.stdout ?? ''));
+    if (errors) throw new GraphqlError(errors);
+    throw err;
+  }
+  const errors = graphqlErrorMessages(text);
+  if (errors) throw new GraphqlError(errors);
+  return JSON.parse(text).data;
+}
+
 export function currentLogin(run = ghRunner) {
   const login = run(['api', 'user', '--jq', '.login']).trim();
   if (!LOGIN_RE.test(login)) throw new Error(`gh returned an unexpected login: "${login}"`);
@@ -211,11 +248,12 @@ function toIssue(issue) {
 }
 
 function searchPage(run, q, after) {
-  const args = ['api', 'graphql', '-f', `query=${QUERY}`, '-f', `q=${q}`];
-  if (after) args.push('-f', `after=${after}`);
-  const body = JSON.parse(run(args));
-  if (body.errors?.length) throw new Error(`GitHub search failed: ${body.errors.map((e) => e.message).join('; ')}`);
-  return body.data.search;
+  try {
+    return graphql(run, QUERY, { q, after }).search;
+  } catch (err) {
+    if (err instanceof GraphqlError) throw new Error(`GitHub search failed: ${err.message}`);
+    throw err;
+  }
 }
 
 /** All merged PRs by `login` in one date range, splitting the range while it exceeds the cap. */

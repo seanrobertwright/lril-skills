@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 
 import { CHANNELS } from './analyze.mjs';
 import { RATE_FIELDS } from './quality.mjs';
+import { isCount } from './volume.mjs';
 
 export const TABLE_LIMIT = 100;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -105,7 +106,6 @@ function qualityProblems(quality) {
   return problems;
 }
 
-const isCount = (v) => Number.isInteger(v) && v >= 0;
 
 /** Problems with the optional direct-push bucket (see pushes.mjs). */
 function pushProblems(pushes) {

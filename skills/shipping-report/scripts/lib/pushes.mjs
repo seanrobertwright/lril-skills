@@ -17,6 +17,7 @@
  */
 
 import { dateInZone, isoWeek, parseTimestamp } from './dates.mjs';
+import { isExcludedRepo } from './filters.mjs';
 
 /** The first line of a commit message. */
 function headline(message) {
@@ -34,7 +35,7 @@ export function directPushes({ pushes, config, mergeCommits, range, weeks }) {
   for (const push of pushes) {
     if (seen.has(push.id)) continue;
     seen.add(push.id);
-    if (config.exclude.includes(String(push.repo).toLowerCase())) {
+    if (isExcludedRepo(push.repo, config)) {
       dropped['excluded repo'] += 1;
       continue;
     }

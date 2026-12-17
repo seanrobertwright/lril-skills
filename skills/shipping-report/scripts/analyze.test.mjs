@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { analyze } from './lib/analyze.mjs';
+import { DEFAULT_LINE_COUNT_EXCLUDE } from './lib/globs.mjs';
 
-const config = { baseline: '2026-03-02', exclude: ['acme/sandbox'], timeZone: 'UTC' };
+const config = { baseline: '2026-03-02', exclude: ['acme/sandbox'], timeZone: 'UTC', lineCountExclude: [...DEFAULT_LINE_COUNT_EXCLUDE] };
 
 let next = 1;
 function pr(createdAt, mergedAt, extra = {}) {
@@ -452,7 +453,7 @@ describe('volume', () => {
       { path: 'package-lock.json', additions: 800, deletions: 120 },
       { path: 'src/__snapshots__/app.test.js.snap', additions: 60, deletions: 40 },
       { path: 'docs/guide.md', additions: 100, deletions: 30 },
-      // The fifth changed file is past the listed page: its 10 additions and 5 deletions count.
+      // The fifth changed file is missing from the list: its 10 additions and 5 deletions count.
     ],
   };
 

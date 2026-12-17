@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { analyze } from './lib/analyze.mjs';
+import { DEFAULT_LINE_COUNT_EXCLUDE } from './lib/globs.mjs';
 
-const config = { baseline: '2026-03-02', exclude: [], timeZone: 'UTC' };
+const config = { baseline: '2026-03-02', exclude: [], timeZone: 'UTC', lineCountExclude: [...DEFAULT_LINE_COUNT_EXCLUDE] };
 
 let next = 100;
 /** A stored PR merged at noon UTC on `mergedDate`, opened an hour earlier. */

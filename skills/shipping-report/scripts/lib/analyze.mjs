@@ -43,7 +43,7 @@ import { archonWorktreeRepo } from './archon.mjs';
 import { exclusionReason } from './filters.mjs';
 import { directPushes } from './pushes.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
-import { lineCountGlobs, volumeCounter } from './volume.mjs';
+import { volumeCounter } from './volume.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -231,7 +231,7 @@ function linkage(closingIssues, mergedMs) {
 export function analyze({ prs, commits = [], pushes = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
-  const lineCountExclude = lineCountGlobs(config);
+  const { lineCountExclude } = config;
   const volumeOf = volumeCounter(lineCountExclude);
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
