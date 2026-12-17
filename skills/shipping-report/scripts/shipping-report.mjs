@@ -5,8 +5,9 @@
  *     node shipping-report.mjs             fetch from GitHub, then report
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
  *
- * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl, and one
- * dashboard per run in reports/. The chat summary goes to stdout; progress goes to stderr.
+ * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl, cursors.json
+ * (how far each source has been read, so a run fetches only what is new), and one dashboard per
+ * run in reports/. The chat summary goes to stdout; progress goes to stderr.
  * Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
@@ -17,9 +18,10 @@ import { pathToFileURL } from 'node:url';
 import { analyze } from './lib/analyze.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
-import { fetchMergedPrs } from './lib/github.mjs';
+import { collect } from './lib/collect.mjs';
+import { githubReader } from './lib/github.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
-import { readPrs, savePrs } from './lib/store.mjs';
+import { readPrs } from './lib/store.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline]';
 
@@ -41,10 +43,12 @@ export function main(argv, { env = process.env, run, nowMs = Date.now(), log = (
   const todayDate = today(config.timeZone, nowMs);
 
   if (!opts.offline) {
-    log(`Searching GitHub for merged PRs from ${config.baseline} to ${todayDate}, one month at a time...`);
-    const fetched = fetchMergedPrs({ config, todayDate, ...(run ? { run } : {}) });
-    savePrs(dir, fetched.prs);
-    log(`Found ${fetched.prs.length} PRs across ${fetched.queries.length} date ranges.`);
+    log(`Searching GitHub for PRs merged since the last run (baseline ${config.baseline}), one month at a time...`);
+    const { github } = collect({
+      dir,
+      readers: [githubReader({ config, todayDate, nowMs, log, ...(run ? { run } : {}) })],
+    });
+    log(`Fetched ${github.saved} new PRs; ${github.stored} stored.`);
   }
 
   const model = analyze({ prs: readPrs(dir), config, todayDate });

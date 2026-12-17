@@ -10,8 +10,9 @@
 
 import { execFileSync } from 'node:child_process';
 
-import { addDays, monthRanges, splitRange } from './dates.mjs';
+import { addDays, dateInZone, monthRanges, splitRange } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
+import { PRS_FILE } from './store.mjs';
 
 export const SEARCH_CAP = 1000;
 const PAGE_SIZE = 100;
@@ -91,24 +92,99 @@ function searchRange(run, login, range, queries) {
 }
 
 /**
- * Fetch merged PRs from `config.baseline` through `todayDate`, dropping excluded repos and fork
- * syncs. Returns `{ prs, dropped, queries }`.
+ * Fetch merged PRs from `from` (default: the day before `config.baseline`) through the day after
+ * `todayDate`, dropping excluded repos and fork syncs. Returns `{ prs, dropped, queries }`.
+ * `onMonth({ range, prs })` is called with each calendar month's kept PRs as soon as that month
+ * has been searched.
  *
  * GitHub's `merged:` dates are UTC, while the baseline and today are dates in the configured
  * zone, so the search runs one day wider on each side. The analyzer trims to the zone's dates.
  */
-export function fetchMergedPrs({ config, todayDate, run = ghRunner, login = currentLogin(run) }) {
+export function fetchMergedPrs({
+  config,
+  todayDate,
+  run = ghRunner,
+  login = currentLogin(run),
+  from = addDays(config.baseline, -1),
+  onMonth = () => {},
+}) {
   const queries = [];
-  const seen = new Map();
-  for (const range of monthRanges(addDays(config.baseline, -1), addDays(todayDate, 1))) {
-    for (const pr of searchRange(run, login, range, queries)) seen.set(pr.id, pr);
-  }
   const prs = [];
   const dropped = { 'excluded repo': 0, 'fork sync': 0 };
-  for (const pr of seen.values()) {
-    const reason = exclusionReason(pr, config);
-    if (reason) dropped[reason] += 1;
-    else prs.push(pr);
+  const to = addDays(todayDate, 1);
+  const seen = new Set();
+  for (const range of monthRanges(from < to ? from : to, to)) {
+    const month = new Map();
+    for (const pr of searchRange(run, login, range, queries)) {
+      if (!seen.has(pr.id)) month.set(pr.id, pr);
+    }
+    const kept = [];
+    for (const pr of month.values()) {
+      seen.add(pr.id);
+      const reason = exclusionReason(pr, config);
+      if (reason) dropped[reason] += 1;
+      else kept.push(pr);
+    }
+    prs.push(...kept);
+    onMonth({ range, prs: kept });
   }
   return { prs, dropped, queries };
+}
+
+const DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefName additions deletions changedFiles
+      commits { totalCount }
+    }
+  }
+}`;
+
+/** One PR-detail call: the head branch and the PR's size. */
+function prDetails(run, pr) {
+  const [owner, name] = pr.repo.split('/');
+  const args = ['api', 'graphql', '-f', `query=${DETAIL_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`];
+  const body = JSON.parse(run(args));
+  if (body.errors?.length) throw new Error(`GitHub PR lookup for ${pr.id} failed: ${body.errors.map((e) => e.message).join('; ')}`);
+  const detail = body.data?.repository?.pullRequest;
+  if (!detail) throw new Error(`GitHub returned no PR for ${pr.id}`);
+  return {
+    headRef: detail.headRefName,
+    additions: detail.additions,
+    deletions: detail.deletions,
+    changedFiles: detail.changedFiles,
+    commitCount: detail.commits.totalCount,
+  };
+}
+
+/**
+ * The GitHub reader for the collector. Its cursor is `{ baseline, searchedThrough }`: every UTC
+ * merge date before `searchedThrough` has been searched and stored. A run searches again from
+ * that date (inclusive, since a merge can land on it after the run) and asks for details only of
+ * PRs not already stored, so a run with no new merges makes no PR-detail calls. A changed
+ * baseline discards the cursor and searches from the new baseline; stored PRs are still skipped.
+ *
+ * The cursor advances after each month, so an interrupted backfill resumes where it stopped.
+ */
+export function githubReader({ config, todayDate, nowMs, run = ghRunner, login }) {
+  const utcToday = dateInZone(nowMs, 'UTC');
+  return {
+    source: 'github',
+    file: PRS_FILE,
+    read({ cursor, has, save }) {
+      const resume = cursor?.baseline === config.baseline && typeof cursor.searchedThrough === 'string';
+      fetchMergedPrs({
+        config,
+        todayDate,
+        run,
+        login: login ?? currentLogin(run),
+        ...(resume ? { from: cursor.searchedThrough } : {}),
+        onMonth({ range, prs }) {
+          const fresh = prs.filter((pr) => !has(pr.id)).map((pr) => ({ ...pr, ...prDetails(run, pr) }));
+          const searchedThrough = range.to < utcToday ? range.to : utcToday;
+          save(fresh, { baseline: config.baseline, searchedThrough });
+        },
+      });
+    },
+  };
 }

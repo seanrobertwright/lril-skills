@@ -29,6 +29,10 @@ function fakeGh() {
   return (args) => {
     if (args[0] === 'api' && args[1] === 'user') return 'me\n';
     const q = args.find((a) => a.startsWith('q='));
+    if (q === undefined) {
+      const detail = { headRefName: 'feat/7', additions: 1, deletions: 1, changedFiles: 1, commits: { totalCount: 1 } };
+      return JSON.stringify({ data: { repository: { pullRequest: detail } } });
+    }
     const nodes = q.includes('merged:2026-03-01..')
       ? [
           {
