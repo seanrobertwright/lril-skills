@@ -133,3 +133,13 @@ describe('validateModel: effort', () => {
     });
   });
 });
+
+describe('large figures', () => {
+  it('keeps hands-on time in hours and groups the thousands of a dollar figure', () => {
+    const big = { ...EFFORT, handsOnHours: 321.6, archon: { ...EFFORT.archon, costUsd: 5445.111 } };
+    const html = renderHtml(model(big));
+    assert.match(leverageSection(html), /Hands-on hours: 321\.6 h over 3 sessions/);
+    assert.match(renderMarkdown(model(big)), /\(321\.6 h hands-on over 3 sessions\)/);
+    assert.match(leverageSection(html), /\$5,445\.11 API-equivalent in all/);
+  });
+});

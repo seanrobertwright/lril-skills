@@ -99,7 +99,13 @@ export function formatTokens(value) {
  */
 export function formatUsd(value) {
   if (value === null || value === undefined) return '—';
-  return `$${value.toFixed(2)} API-equivalent`;
+  const amount = value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `$${amount} API-equivalent`;
+}
+
+/** Hands-on time in hours to one decimal place, however long it is. */
+export function formatHandsOn(hours) {
+  return `${hours.toFixed(1)} h`;
 }
 
 function rateProblems(row, where) {
@@ -411,7 +417,7 @@ function effortSection(effort) {
       .join('');
   const rows = shown.map((c) => `<tr><td>${esc(channelLabel(c.channel))}</td>${cellsOf(c)}</tr>`).join('');
   return `<h2>Leverage and cost</h2>
-<p class="note">Hands-on hours: ${esc(formatHours(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record.</p>
+<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record.</p>
 <table><thead><tr><th scope="col">Channel</th><th scope="col">Merged</th><th scope="col">Merged PRs per hands-on hour</th><th scope="col">Tokens</th><th scope="col">Tokens per merged PR</th></tr></thead>
 <tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${cellsOf(effort.total)}</tr></tfoot></table>
 ${archonRunsNote(effort.archon)}`;
@@ -527,7 +533,7 @@ function effortLines(effort) {
     .filter((c) => c.merged > 0)
     .map((c) => `${channelLabel(c.channel)} ${formatPerHour(c.prsPerHandsOnHour)}`);
   const lines = [
-    `- Leverage: **${formatPerHour(effort.total.prsPerHandsOnHour)}** merged PRs per hands-on hour (${formatHours(effort.handsOnHours)} hands-on over ${effort.sessions} sessions)${split.length ? `; ${split.join(', ')}` : ''}`,
+    `- Leverage: **${formatPerHour(effort.total.prsPerHandsOnHour)}** merged PRs per hands-on hour (${formatHandsOn(effort.handsOnHours)} hands-on over ${effort.sessions} sessions)${split.length ? `; ${split.join(', ')}` : ''}`,
   ];
   const { archon } = effort;
   if (archon.available) {
