@@ -439,3 +439,118 @@ describe('inferred channels', () => {
     });
   });
 });
+
+describe('stamped channels', () => {
+  const today = '2026-12-20';
+  const merged = (extra = {}) => pr('2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', extra);
+  /** A commit whose message ends in these `Key: value` trailers. */
+  const commit = (...pairs) => ({ trailers: pairs.map(([key, value]) => ({ key, value })) });
+  const via = (channel, ...more) => commit(['Shipped-Via', channel], ...more);
+  const only = (model) => model.prs[0];
+
+  it('takes the highest-priority stamped channel among the commits: factory > archon > cloud > quay > terminal', () => {
+    const cases = [
+      [['terminal', 'quay'], 'quay'],
+      [['quay', 'cloud', 'terminal'], 'cloud'],
+      [['cloud', 'archon'], 'archon'],
+      [['archon', 'factory', 'terminal'], 'factory'],
+      [['terminal'], 'terminal'],
+    ];
+    for (const [channels, expected] of cases) {
+      const model = analyze({ config, todayDate: today, prs: [merged({ commits: channels.map((c) => via(c)) })] });
+      assert.equal(only(model).channel, expected, `commits stamped ${channels.join(', ')}`);
+      assert.equal(only(model).confidence, 'stamped');
+    }
+  });
+
+  it('falls back to inference for a PR whose commits carry no Shipped-Via trailer naming a known channel', () => {
+    const cloudSession = ['Claude-Session', 'https://claude.ai/code/session_1'];
+    const model = analyze({
+      config,
+      todayDate: today,
+      prs: [
+        merged({ number: 901, commits: [commit(cloudSession)] }),
+        merged({ number: 902, commits: [via('somewhere-else'), commit()] }),
+        merged({ number: 903 }),
+      ],
+    });
+    const byNumber = Object.fromEntries(model.prs.map((p) => [p.number, [p.channel, p.confidence, p.inferredFrom]]));
+    assert.deepEqual(byNumber[901], ['cloud', 'inferred', 'cloud trailer']);
+    assert.deepEqual(byNumber[902], ['local', 'inferred', 'no signal']);
+    assert.deepEqual(byNumber[903], ['local', 'inferred', 'no signal']);
+  });
+
+  it('records launched_from from the Shipped-Launched-From trailer of the commits that set the channel', () => {
+    const model = analyze({
+      config,
+      todayDate: today,
+      prs: [
+        merged({ number: 911, commits: [via('archon', ['Shipped-Launched-From', 'quay']), via('archon')] }),
+        merged({ number: 912, commits: [via('cloud')] }),
+        merged({ number: 913, commits: [via('archon'), via('terminal', ['Shipped-Launched-From', 'quay'])] }),
+        merged({ number: 914 }),
+      ],
+    });
+    const byNumber = Object.fromEntries(model.prs.map((p) => [p.number, [p.channel, p.launchedFrom]]));
+    assert.deepEqual(byNumber[911], ['archon', 'quay']);
+    assert.deepEqual(byNumber[912], ['cloud', null]);
+    assert.deepEqual(byNumber[913], ['archon', null]);
+    assert.deepEqual(byNumber[914], ['local', null]);
+  });
+
+  it('labels a PR mixing archon and terminal commits archon, with one human touch-up per terminal commit', () => {
+    const model = analyze({
+      config,
+      todayDate: today,
+      prs: [merged({ commits: [via('archon'), via('terminal'), via('archon'), via('terminal'), commit()] })],
+    });
+    assert.equal(only(model).channel, 'archon');
+    assert.equal(only(model).confidence, 'stamped');
+    assert.equal(only(model).humanTouchUps, 2);
+  });
+
+  it('counts terminal and Quay commits as touch-ups only on agent-channel PRs', () => {
+    const model = analyze({
+      config,
+      todayDate: today,
+      prs: [
+        merged({ number: 921, commits: [via('factory'), via('quay'), via('terminal')] }),
+        merged({ number: 922, commits: [via('cloud'), via('quay')] }),
+        merged({ number: 923, commits: [via('quay'), via('terminal'), via('terminal')] }),
+        merged({ number: 924, commits: [via('terminal')] }),
+        merged({ number: 925 }),
+      ],
+    });
+    const byNumber = Object.fromEntries(model.prs.map((p) => [p.number, [p.channel, p.humanTouchUps]]));
+    assert.deepEqual(byNumber[921], ['factory', 2]);
+    assert.deepEqual(byNumber[922], ['cloud', 1]);
+    assert.deepEqual(byNumber[923], ['quay', 0]);
+    assert.deepEqual(byNumber[924], ['terminal', 0]);
+    assert.deepEqual(byNumber[925], ['local', 0]);
+    const none = { factory: 0, archon: 0, cloud: 0, quay: 0, terminal: 0, local: 0 };
+    assert.deepEqual(model.totals.humanTouchUps, { ...none, factory: 2, cloud: 1 });
+  });
+
+  it('counts stamped PRs per channel, per week and in total, beside the channel counts', () => {
+    const model = analyze({
+      config,
+      todayDate: '2026-12-13',
+      prs: [
+        merged({ commits: [via('archon')] }), // W49, archon, stamped
+        merged({ commits: [commit(['Claude-Session', 'https://claude.ai/code/s'])] }), // W49, cloud, inferred
+        merged({ commits: [via('cloud')] }), // W49, cloud, stamped
+        pr('2026-12-07T00:00:00Z', '2026-12-08T00:00:00Z'), // W50, local, inferred
+      ],
+    });
+    const none = { factory: 0, archon: 0, cloud: 0, quay: 0, terminal: 0, local: 0 };
+    assert.deepEqual(
+      model.weeks.map((w) => [w.week, w.byChannel, w.stampedByChannel]),
+      [
+        ['2026-W49', { ...none, archon: 1, cloud: 2 }, { ...none, archon: 1, cloud: 1 }],
+        ['2026-W50', { ...none, local: 1 }, none],
+      ],
+    );
+    assert.deepEqual(model.totals.stampedByChannel, { ...none, archon: 1, cloud: 1 });
+    assert.equal(model.totals.stampedPrs, 2);
+  });
+});

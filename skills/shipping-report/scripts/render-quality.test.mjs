@@ -53,11 +53,19 @@ describe('renderHtml: quality', () => {
     const html = renderHtml(model(QUALITY));
     assert.ok(html.includes('<h2>Quality</h2>'));
     assert.ok(
-      html.includes('<tr><td>archon</td><td class="n">3</td><td class="n">33%</td><td class="n">33%</td><td class="n">2.0</td><td class="n">1.0</td></tr>'),
+      html.includes('<tr><td>archon</td><td class="n">3 (3 inferred)</td><td class="n">33%</td><td class="n">33%</td><td class="n">2.0</td><td class="n">1.0</td></tr>'),
     );
     assert.ok(
-      html.includes('<tr><td>local</td><td class="n">1</td><td class="n">0%</td><td class="n">100%</td><td class="n">0.0</td><td class="n">0.0</td></tr>'),
+      html.includes('<tr><td>local</td><td class="n">1 (1 inferred)</td><td class="n">0%</td><td class="n">100%</td><td class="n">0.0</td><td class="n">0.0</td></tr>'),
     );
+  });
+
+  it('marks each channel row\'s merged figure as stamped or inferred', () => {
+    const stamped = model(QUALITY);
+    stamped.totals.stampedByChannel = { ...noChannels, archon: 2 };
+    const html = renderHtml(stamped);
+    assert.ok(html.includes('<tr><td>archon</td><td class="n">3 (2 stamped, 1 inferred)</td>'));
+    assert.ok(html.includes('<tr><td>local</td><td class="n">1 (1 inferred)</td>'));
   });
 
   it('shows the same rates per week, newest first, with a dash where there is nothing to rate', () => {

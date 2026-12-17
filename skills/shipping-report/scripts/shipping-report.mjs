@@ -6,6 +6,9 @@
  *
  *     node shipping-report.mjs             fetch from GitHub, then report
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
+ *     node shipping-report.mjs install-hook [--check | --dry-run] [--root <dir>]...
+ *                                          install the Shipped-Via stamp hook and re-run its
+ *                                          sweep (see install-hook.mjs); a report run never does
  *
  * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
  * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
@@ -28,10 +31,11 @@ import { collect } from './lib/collect.mjs';
 import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.mjs';
 import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
+import { runInstaller } from './install-hook.mjs';
 import { readPrs, readRevertCommits } from './lib/store.mjs';
 import { projectsDir, readArchonTranscripts, readTranscriptActivity } from './lib/transcripts.mjs';
 
-const USAGE = 'usage: node shipping-report.mjs [--offline]';
+const USAGE = 'usage: node shipping-report.mjs [--offline] | install-hook [--check | --dry-run] [--root <dir>]...';
 
 export function parseArgs(argv) {
   const opts = { offline: false };
@@ -119,7 +123,10 @@ export function main(
   return { model, htmlPath, summary: renderMarkdown(model, htmlPath) };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+const isCli = import.meta.url === pathToFileURL(process.argv[1] ?? '').href;
+if (isCli && process.argv[2] === 'install-hook') {
+  process.exitCode = runInstaller(process.argv.slice(3), process.env, { usageExit: 2 });
+} else if (isCli) {
   try {
     const { summary } = main(process.argv.slice(2));
     process.stdout.write(`${summary}\n`);
