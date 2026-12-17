@@ -7,15 +7,15 @@
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
  *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
- *               reopenedPrs, byChannel, weeks, dropped: { 'excluded repo', 'fork sync',
+ *               reopenedPrs, byChannel, stampedByChannel, stampedPrs, humanTouchUps, weeks, dropped: { 'excluded repo', 'fork sync',
  *               'bad timestamp', 'outside range' } },
  *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosingPrs, noIssuePrs,
- *                issueClosingShare, medianLeadTimeHours, byChannel }],   // every ISO week in range, oldest first
+ *                issueClosingShare, medianLeadTimeHours, byChannel, stampedByChannel }],   // every ISO week in range, oldest first
  *     archon: { available, problem, matchRate: { repos: [{ repo, completedRuns, matchedRuns, rate }],
  *               total: { completedRuns, matchedRuns, rate } } },
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
- *                channel, inferredFrom, confidence,
+ *                channel, inferredFrom, confidence, launchedFrom, humanTouchUps,
  *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
@@ -29,8 +29,17 @@
  * fraction of a week's merged PRs that close an issue, or null for a week with none merged.
  * Weeks are ISO weeks of the merge's wall-clock date in the configured time zone.
  *
- * `byChannel` counts PRs under every channel in CHANNELS, zero included. Every PR's channel is
- * inferred (see inferChannel) and carries `confidence: 'inferred'`.
+ * `byChannel` counts PRs under every channel in CHANNELS, zero included, and `stampedByChannel`
+ * how many of those carry a stamp; the rest are inferred. `humanTouchUps` sums, per channel, the
+ * PRs' touch-ups.
+ *
+ * A PR whose commits carry a `Shipped-Via:` trailer naming a known channel is stamped (see
+ * stampedChannel): its channel is the highest-priority one among its commits (factory > archon >
+ * cloud > quay > terminal), with `confidence: 'stamped'`, `inferredFrom: 'Shipped-Via trailer'`
+ * and `launchedFrom` from the `Shipped-Launched-From:` trailer of a commit stamped with that
+ * channel (null when none). On a factory, archon or cloud PR, each commit stamped terminal or quay
+ * is one human touch-up. Any other PR's channel is inferred (see inferChannel), with
+ * `confidence: 'inferred'`, `launchedFrom: null` and no touch-ups.
  */
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
@@ -61,10 +70,20 @@ export function median(values) {
  */
 export { CHANNELS };
 
-function channelCounts(prs) {
+/** Per channel, the sum of `value(pr)` over the PRs in it; every channel present, zero included. */
+function channelSums(prs, value) {
   const counts = Object.fromEntries(CHANNELS.map((c) => [c, 0]));
-  for (const pr of prs) counts[pr.channel] += 1;
+  for (const pr of prs) counts[pr.channel] += value(pr);
   return counts;
+}
+
+function channelCounts(prs) {
+  return channelSums(prs, () => 1);
+}
+
+/** Per channel, how many of its PRs carry a `Shipped-Via` stamp; the rest are inferred. */
+function stampedCounts(prs) {
+  return channelSums(prs, (pr) => (pr.confidence === 'stamped' ? 1 : 0));
 }
 
 const CLOUD_SESSION_RE = /^(?:https?:\/\/)?claude\.ai\/code\//i;
@@ -178,6 +197,46 @@ function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
   return { repos: rows.map(withRate), total: withRate(total) };
 }
 
+/** Channels a `Shipped-Via` trailer may name, highest priority first; `local` is never stamped. */
+const STAMPED_CHANNELS = CHANNELS.filter((c) => c !== 'local');
+
+/** The values of every `key` trailer on a commit, compared case-insensitively, trimmed. */
+function trailerValues(commit, key) {
+  return (commit.trailers ?? [])
+    .filter((t) => String(t.key).toLowerCase() === key)
+    .map((t) => String(t.value).trim().toLowerCase());
+}
+
+/** Agent channels: a terminal or Quay commit on a PR in one of these is a human touch-up. */
+const AGENT_CHANNELS = new Set(['factory', 'archon', 'cloud']);
+const HUMAN_CHANNELS = new Set(['quay', 'terminal']);
+
+/** The highest-priority known channel among `values`, or undefined. */
+function topChannel(values) {
+  const set = new Set(values);
+  return STAMPED_CHANNELS.find((c) => set.has(c));
+}
+
+/**
+ * The channel a PR's `Shipped-Via` trailers stamp it with: the highest-priority stamped channel
+ * among its commits, or null when no commit carries a trailer naming a known channel.
+ * Also gives `launchedFrom` and `humanTouchUps` (see the model notes at the top).
+ */
+function stampedChannel(pr) {
+  const commits = pr.commits ?? [];
+  const channel = topChannel(commits.flatMap((c) => trailerValues(c, 'shipped-via')));
+  if (!channel) return null;
+  const humanTouchUps = AGENT_CHANNELS.has(channel)
+    ? commits.filter((c) => HUMAN_CHANNELS.has(topChannel(trailerValues(c, 'shipped-via')))).length
+    : 0;
+  const launchedFrom =
+    commits
+      .filter((c) => trailerValues(c, 'shipped-via').includes(channel))
+      .flatMap((c) => trailerValues(c, 'shipped-launched-from'))
+      .find((v) => v !== '') ?? null;
+  return { channel, inferredFrom: 'Shipped-Via trailer', confidence: 'stamped', launchedFrom, humanTouchUps };
+}
+
 /**
  * The channel an unstamped PR is inferred to come from, by the first rule that applies:
  *   1. an Archon run in the PR's repo matched its ticket   -> archon
@@ -262,8 +321,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       channel: channelOf(pr),
       quality: pr.quality ?? null,
       ...linkage(pr.closingIssues, merged),
-      ...inferChannel(pr, matchedRuns, evidence),
-      confidence: 'inferred',
+      ...(stampedChannel(pr) ?? { ...inferChannel(pr, matchedRuns, evidence), confidence: 'inferred', launchedFrom: null, humanTouchUps: 0 }),
     });
   }
 
@@ -297,6 +355,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
             issueClosingShare: weekPrs.length ? linkage.issueClosingPrs / weekPrs.length : null,
             medianLeadTimeHours: linkage.medianLeadTimeHours,
             byChannel: channelCounts(weekPrs),
+            stampedByChannel: stampedCounts(weekPrs),
           };
         });
 
@@ -310,6 +369,9 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       ...linkageSummary(counted),
       reopenedPrs: counted.filter((pr) => pr.reopened).length,
       byChannel: channelCounts(counted),
+      stampedByChannel: stampedCounts(counted),
+      stampedPrs: counted.filter((pr) => pr.confidence === 'stamped').length,
+      humanTouchUps: channelSums(counted, (pr) => pr.humanTouchUps),
       weeks: weeks.length,
       dropped,
     },
