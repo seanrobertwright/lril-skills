@@ -104,9 +104,51 @@ describe('fetchMergedPrs', () => {
       createdAt: '2026-01-02T00:00:00Z',
       mergedAt: '2026-01-03T00:00:00Z',
       headRepo: 'acme/app',
+      headRef: null,
       baseIsFork: false,
       baseParent: null,
+      closingIssues: [],
+      commits: [],
     });
+  });
+
+  it('records the head branch, the issues a PR closes and its commit trailers', () => {
+    const { run } = fakeGh(() =>
+      page([
+        node('acme/app', 1, {
+          headRefName: 'feat/issue-7',
+          closingIssuesReferences: {
+            nodes: [
+              { number: 7, repository: { nameWithOwner: 'acme/app' } },
+              { number: 3, repository: { nameWithOwner: 'acme/lib' } },
+            ],
+          },
+          commits: {
+            nodes: [
+              { commit: { message: 'feat: one\n\nBody text: not a trailer here.\n\nClaude-Session: https://claude.ai/code/session_1\nCo-Authored-By: Bot <b@x.test>' } },
+              { commit: { message: 'fix: two\r\n\r\nCloses #7\r\n\r\nShipped-Via: archon' } },
+              { commit: { message: 'chore: no trailers' } },
+            ],
+          },
+        }),
+      ]),
+    );
+    const { prs } = fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' });
+    assert.equal(prs[0].headRef, 'feat/issue-7');
+    assert.deepEqual(prs[0].closingIssues, [
+      { repo: 'acme/app', number: 7 },
+      { repo: 'acme/lib', number: 3 },
+    ]);
+    assert.deepEqual(prs[0].commits, [
+      {
+        trailers: [
+          { key: 'Claude-Session', value: 'https://claude.ai/code/session_1' },
+          { key: 'Co-Authored-By', value: 'Bot <b@x.test>' },
+        ],
+      },
+      { trailers: [{ key: 'Shipped-Via', value: 'archon' }] },
+      { trailers: [] },
+    ]);
   });
 
   it('surfaces GraphQL errors', () => {

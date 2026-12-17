@@ -15,6 +15,9 @@ import { exclusionReason } from './filters.mjs';
 
 export const SEARCH_CAP = 1000;
 const PAGE_SIZE = 100;
+/** Closing issues and commits read per PR; a PR with more keeps only the first this many. */
+const LIST_SIZE = 100;
+const TRAILER_RE = /^([A-Za-z0-9][A-Za-z0-9-]*):[ \t]*(\S.*)$/;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 const QUERY = `query($q: String!, $after: String) {
@@ -23,8 +26,10 @@ const QUERY = `query($q: String!, $after: String) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
-        number title url createdAt mergedAt
+        number title url createdAt mergedAt headRefName
         headRepository { nameWithOwner }
+        closingIssuesReferences(first: ${LIST_SIZE}) { nodes { number repository { nameWithOwner } } }
+        commits(first: ${LIST_SIZE}) { nodes { commit { message } } }
         repository { nameWithOwner isFork parent { nameWithOwner } }
       }
     }
@@ -46,6 +51,21 @@ export function currentLogin(run = ghRunner) {
   return login;
 }
 
+/** The `Key: value` trailer lines in the last paragraph of a commit message, in order. */
+export function parseTrailers(message) {
+  const paragraphs = String(message ?? '')
+    .replaceAll('\r\n', '\n')
+    .trim()
+    .split(/\n[ \t]*\n/);
+  if (paragraphs.length < 2) return [];
+  return paragraphs
+    .at(-1)
+    .split('\n')
+    .map((line) => TRAILER_RE.exec(line.trim()))
+    .filter(Boolean)
+    .map(([, key, value]) => ({ key, value: value.trim() }));
+}
+
 function toRecord(node) {
   const repo = node.repository.nameWithOwner;
   return {
@@ -57,8 +77,13 @@ function toRecord(node) {
     createdAt: node.createdAt,
     mergedAt: node.mergedAt,
     headRepo: node.headRepository?.nameWithOwner ?? null,
+    headRef: typeof node.headRefName === 'string' ? node.headRefName : null,
     baseIsFork: node.repository.isFork === true,
     baseParent: node.repository.parent?.nameWithOwner ?? null,
+    closingIssues: (node.closingIssuesReferences?.nodes ?? [])
+      .filter((issue) => issue?.repository?.nameWithOwner && Number.isInteger(issue.number))
+      .map((issue) => ({ repo: issue.repository.nameWithOwner, number: issue.number })),
+    commits: (node.commits?.nodes ?? []).map((c) => ({ trailers: parseTrailers(c?.commit?.message) })),
   };
 }
 
