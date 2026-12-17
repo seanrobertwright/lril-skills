@@ -33,13 +33,13 @@ That's it. An interactive installer walks you through selecting skills and choos
 
 ## Skills at a glance
 
-**41 skills** — 14 authored here, 27 mirrored from other authors.
+**42 skills** — 15 authored here, 27 mirrored from other authors.
 
 | | |
 |---|---|
 | **Testing & QA** | [`agent-browser`](#agent-browser--browser-automation) · [`e2e-test`](#e2e-test--end-to-end-testing) · [`creating-uat`](#creating-uat--user-acceptance-testing) · [`processing-uat`](#processing-uat--turn-uat-results-into-a-fix-plan) · [`test-sweet`](#test-sweet--only-the-tests-each-build-step-needs) · `tdd` · `diagnosing-bugs` |
 | **Planning & design** | [`intent-engine`](#intent-engine--structured-intent-planning) · [`how-its-made`](#how-its-made--how-a-repo-was-built) · `codebase-design` · `domain-modeling` · `grilling` · `prototype` · `to-prd` · `to-issues` |
-| **Workflow** | [`lril`](#lril--second-brain-workflow-commands) · [`ask-sean`](#ask-sean--which-skill-and-whats-next) · [`help-me`](#help-me--a-follow-along-checklist-for-a-task-you-do-not-understand) · `implement` · `triage` · `handoff` · `resolving-merge-conflicts` |
+| **Workflow** | [`lril`](#lril--second-brain-workflow-commands) · [`ask-sean`](#ask-sean--which-skill-and-whats-next) · [`help-me`](#help-me--a-follow-along-checklist-for-a-task-you-do-not-understand) · [`shipping-report`](#shipping-report--how-much-you-ship) · `implement` · `triage` · `handoff` · `resolving-merge-conflicts` |
 | **Environment** | [`port-authhority`](#port-authhority--docker-port-conflict-manager) · [`context-diet`](#context-diet--shrink-what-loads-every-session) · `setup-pre-commit` · `git-guardrails-claude-code` |
 | **Training** | [`ppt-to-scorm`](#ppt-to-scorm--powerpoint-to-scorm-course) |
 | **Communication** | [`excalidraw-diagram`](#excalidraw-diagram--visual-diagramming) · `edit-article` · `teach` · `obsidian-vault` · `reladraw` · `logo-design` |
@@ -254,6 +254,20 @@ Needs Windows with desktop PowerPoint, Python with `lxml` and `pywin32`, and `ff
 
 **Use it when:** you have a training deck that needs to become an LMS course.
 
+### `shipping-report` — How much you ship
+
+Counts the pull requests you merged, across every GitHub repo you have authored one in, and shows them week by week. It measures delivered work rather than lines of code or commit counts, which grow with how verbose an agent is.
+
+```
+/shipping-report
+```
+
+It searches GitHub through `gh` one calendar month at a time from a baseline date (2026-01-01 by default), so no search hits GitHub's 1,000-result cap. It leaves out repos on your exclude list and fork syncs, keeps the PRs in `~/.productivity/`, and writes a self-contained HTML dashboard there: merged PRs per week and median PR time (opened to merged), as inline SVG charts with no external assets. A short summary appears in chat.
+
+Settings live in `~/.productivity/config.json`, created on the first run: the baseline date, the repos to exclude and the time zone weeks are counted in. A malformed value stops the run with a message naming the key.
+
+**Use it when:** you want an honest weekly count of what you shipped.
+
 ---
 
 ## Mirrored from other authors
@@ -368,7 +382,7 @@ How it works:
 
 - **Node.js** >= 18
 - **Claude Code** (any recent version)
-- Individual skills may have their own dependencies (documented in each skill's instructions). Notably, `how-its-made` needs `git` and **Node 18+**, and uses an authenticated `gh` for pull request evidence when it is available. `help-me` needs **Node 18+**, and an authenticated `gh` when you give it an issue number. `creating-uat` ships its helper for both **Python 3.8+** and **Node 18+**, and needs neither `pip install` nor `npm install`. `logo-design` runs dependency-free **Python 3** scripts; turning SVGs into PNGs needs one renderer on the machine (cairosvg, rsvg-convert, Inkscape, or headless Chrome/Chromium). `reladraw` needs the `reladraw` CLI (`npm install -g reladraw`, or `npx reladraw` without installing).
+- Individual skills may have their own dependencies (documented in each skill's instructions). Notably, `how-its-made` needs `git` and **Node 18+**, and uses an authenticated `gh` for pull request evidence when it is available. `help-me` needs **Node 18+**, and an authenticated `gh` when you give it an issue number. `shipping-report` needs **Node 18+** and an authenticated `gh`. `creating-uat` ships its helper for both **Python 3.8+** and **Node 18+**, and needs neither `pip install` nor `npm install`. `logo-design` runs dependency-free **Python 3** scripts; turning SVGs into PNGs needs one renderer on the machine (cairosvg, rsvg-convert, Inkscape, or headless Chrome/Chromium). `reladraw` needs the `reladraw` CLI (`npm install -g reladraw`, or `npx reladraw` without installing).
 
 ## Contributing
 

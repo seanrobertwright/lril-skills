@@ -1,0 +1,67 @@
+---
+name: shipping-report
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, and produces a self-contained HTML dashboard of merged PRs per week and PR time (opened to merged), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, or for their weekly shipping numbers.
+---
+
+# Shipping Report
+
+Count delivered work, not activity. The headline is merged pull requests per week, with PR time
+(opened to merged) beside it. Lines of code and commit counts are left out on purpose: they grow
+with how verbose an agent is, not with what shipped.
+
+One script does the work. You run it, read its output, and pass the summary on.
+
+## 1. Check `gh`
+
+Run `gh auth status`. If `gh` is missing or not signed in, say so in one sentence, tell the user to
+run `! gh auth login`, and stop. Never guess numbers.
+
+## 2. Run the report
+
+```bash
+node <this skill's folder>/scripts/shipping-report.mjs
+```
+
+The script:
+
+- creates `~/.productivity/config.json` with defaults on the first run and says so on stderr
+- searches GitHub for merged PRs the signed-in user authored, in any repo, one calendar month per
+  search from the baseline date to today, widened by a day at each end because GitHub's dates are
+  UTC (a month over GitHub's 1,000-result cap is split further)
+- drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
+  upstream merged into it)
+- stores the PRs in `~/.productivity/prs.jsonl`
+- writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
+- prints the chat summary to stdout
+
+A full search from 2026-01-01 takes under a minute. Add `--offline` to report from the stored PRs
+without searching GitHub.
+
+| Exit code | Meaning | What you do |
+|---|---|---|
+| 0 | Done | Go to step 3. |
+| 2 | Bad config or bad argument | Show the user stderr as it is. It names each key and its problem. Offer to fix `config.json`, then run again. |
+| 1 | Anything else (`gh` failed, rate limit, network) | Show the error in one sentence and stop. |
+
+## 3. Report back
+
+Paste the summary from stdout into chat as it is, then open the dashboard for the user (`start ""
+"<path>"` on Windows, `open` on macOS, `xdg-open` on Linux). If the run created the config, say
+which defaults it used and how to change them (below).
+
+Do not add numbers of your own. Everything the user sees comes from the script.
+
+## Settings
+
+`~/.productivity/config.json` holds these keys. Any other key stops the run.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `baseline` | `"2026-01-01"` | First day to count, `YYYY-MM-DD`. The charts start here, or at the first merged PR if that is later. |
+| `exclude` | `[]` | Repos to leave out of every number, as `"owner/repo"`. Case does not matter. |
+| `timeZone` | the system zone on first run | IANA zone such as `"America/New_York"`. Weeks are ISO weeks (Monday start) of the merge date in this zone. |
+| `factory` | not set | Optional. The Software Factory matcher used by the stamp hook: `{ "workflows": [...], "packs": [...] }`, lists of name globs. See [HOOK.md](HOOK.md). |
+| `sweepRoots` | not set | Optional. Folders the hook installer sweeps for existing repos. See [HOOK.md](HOOK.md). |
+
+Set `SHIPPING_REPORT_HOME` to keep the data somewhere other than `~/.productivity/`. All data stays
+outside every repo, so personal metrics are never committed.
