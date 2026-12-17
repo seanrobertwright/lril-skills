@@ -9,6 +9,8 @@
 
 import crypto from 'node:crypto';
 
+import { RATE_FIELDS } from './quality.mjs';
+
 export const TABLE_LIMIT = 100;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -52,16 +54,21 @@ export function formatPerPr(value) {
   return value.toFixed(1);
 }
 
-const RATE_KEYS = ['revertRate', 'followUpRate', 'reviewRoundsPerPr', 'failedChecksPerPr'];
+const RATE_FORMATS = { percent: formatPercent, perPr: formatPerPr };
 
 function rateProblems(row, where) {
   const problems = [];
   if (!Number.isInteger(row?.merged) || row.merged < 0) problems.push(`${where}: needs a non-negative integer merged`);
-  for (const key of RATE_KEYS) {
+  for (const { key } of RATE_FIELDS) {
     const v = row?.[key];
     if (v !== null && !(typeof v === 'number' && Number.isFinite(v) && v >= 0)) problems.push(`${where}.${key}: must be null or a non-negative number`);
   }
   return problems;
+}
+
+function listProblems(list, where) {
+  if (!Array.isArray(list)) return [`${where}: must be a list`];
+  return list.flatMap((row, i) => rateProblems(row, `${where}[${i}]`));
 }
 
 function qualityProblems(quality) {
@@ -70,10 +77,8 @@ function qualityProblems(quality) {
   const problems = [];
   if (!Number.isInteger(quality.followUpDays)) problems.push('quality.followUpDays: must be an integer');
   problems.push(...rateProblems(quality.totals, 'quality.totals'));
-  if (!Array.isArray(quality.weeks)) problems.push('quality.weeks: must be a list');
-  else quality.weeks.forEach((w, i) => problems.push(...rateProblems(w, `quality.weeks[${i}]`)));
-  if (!Array.isArray(quality.channels)) problems.push('quality.channels: must be a list');
-  else quality.channels.forEach((c, i) => problems.push(...rateProblems(c, `quality.channels[${i}]`)));
+  problems.push(...listProblems(quality.weeks, 'quality.weeks'));
+  problems.push(...listProblems(quality.channels, 'quality.channels'));
   return problems;
 }
 
@@ -182,19 +187,12 @@ function prRow(pr) {
 }
 
 function rateCells(r) {
-  return [
-    esc(r.merged),
-    esc(formatPercent(r.revertRate)),
-    esc(formatPercent(r.followUpRate)),
-    esc(formatPerPr(r.reviewRoundsPerPr)),
-    esc(formatPerPr(r.failedChecksPerPr)),
-  ]
-    .map((v) => `<td class="n">${v}</td>`)
+  return [r.merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
+    .map((v) => `<td class="n">${esc(v)}</td>`)
     .join('');
 }
 
-const RATE_HEADERS =
-  '<th scope="col">Merged</th><th scope="col">Reverted</th><th scope="col">Followed up</th><th scope="col">Review rounds per PR</th><th scope="col">Failed CI runs per PR</th>';
+const RATE_HEADERS = ['Merged', ...RATE_FIELDS.map((f) => f.label)].map((label) => `<th scope="col">${esc(label)}</th>`).join('');
 
 /** The quality section: rates per channel and per week. Empty when the model has no quality. */
 function qualitySection(quality) {

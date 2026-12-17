@@ -24,9 +24,22 @@
  */
 
 import { addDays, parseTimestamp } from './dates.mjs';
+import { sameRepo } from './filters.mjs';
 
 export const FOLLOW_UP_DAYS = 14;
 export const CHANNELS = ['factory', 'archon', 'cloud', 'quay', 'terminal', 'local'];
+
+/**
+ * The rates each quality row carries, in display order. `kind` says how the value reads: `percent`
+ * is a share of merged PRs, `perPr` an average per detailed PR. The renderer builds its columns,
+ * its validation and its formatting from this list, so a new signal is added here and in rates().
+ */
+export const RATE_FIELDS = [
+  { key: 'revertRate', label: 'Reverted', kind: 'percent' },
+  { key: 'followUpRate', label: 'Followed up', kind: 'percent' },
+  { key: 'reviewRoundsPerPr', label: 'Review rounds per PR', kind: 'perPr' },
+  { key: 'failedChecksPerPr', label: 'Failed CI runs per PR', kind: 'perPr' },
+];
 
 /** The channel a stored PR is reported under. */
 export function channelOf(pr) {
@@ -56,11 +69,11 @@ function escapeRegExp(text) {
  * True when any of `texts`, written in `fromRepo`, names `target` (a PR or an issue) by number or
  * GitHub URL, or names its merge commit when it has one.
  */
-function names(texts, fromRepo, target) {
+function mentions(texts, fromRepo, target) {
   const repo = escapeRegExp(target.repo);
   const n = target.number;
   const patterns = [new RegExp(`(?:^|[^\\w/.-])${repo}#${n}(?!\\d)`, 'i'), new RegExp(`github\\.com/${repo}/(?:pull|issues)/${n}(?!\\d)`, 'i')];
-  if (fromRepo.toLowerCase() === target.repo.toLowerCase()) patterns.push(new RegExp(`(?:^|[^\\w/#])#${n}(?!\\d)`));
+  if (sameRepo(fromRepo, target.repo)) patterns.push(new RegExp(`(?:^|[^\\w/#])#${n}(?!\\d)`));
   if (texts.some((t) => patterns.some((p) => p.test(t)))) return true;
   const oid = String(target.quality?.mergeCommit ?? '').toLowerCase();
   if (!/^[0-9a-f]{7,40}$/.test(oid)) return false;
@@ -80,11 +93,11 @@ function sharesFile(a, b) {
 
 function isFollowUp(fix, pr) {
   if (fix.id === pr.id || fix.mergedMs <= pr.mergedMs) return false;
-  if (fix.repo.toLowerCase() !== pr.repo.toLowerCase()) return false;
+  if (!sameRepo(fix.repo, pr.repo)) return false;
   if (fix.mergedDate > addDays(pr.mergedDate, FOLLOW_UP_DAYS)) return false;
   if (sharesFile(pr, fix)) return true;
   const texts = textsOf(fix);
-  return closedIssues(pr).some((issue) => names(texts, fix.repo, issue));
+  return closedIssues(pr).some((issue) => mentions(texts, fix.repo, issue));
 }
 
 function beforeMerge(timestamp, pr) {
@@ -117,7 +130,7 @@ export function qualityFlags(counted) {
   const flags = new Map();
   for (const pr of ordered) {
     const revertedBy = reverts
-      .filter((r) => r.id !== pr.id && r.mergedMs > pr.mergedMs && names(textsOf(r), r.repo, pr))
+      .filter((r) => r.id !== pr.id && r.mergedMs > pr.mergedMs && mentions(textsOf(r), r.repo, pr))
       .map((r) => r.id);
     const followUps = fixes.filter((f) => isFollowUp(f, pr)).map((f) => f.id);
     flags.set(pr.id, { revertedBy, followUps, reviewRounds: reviewRounds(pr), failedChecks: failedChecks(pr) });

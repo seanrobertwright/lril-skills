@@ -17,7 +17,7 @@ const REVIEWS = 100;
 const COMMITS = 100;
 const SUITES = 20;
 const RUNS = 50;
-export const FAILING_CONCLUSIONS = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE'];
+const FAILING_CONCLUSIONS = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE'];
 
 const QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
