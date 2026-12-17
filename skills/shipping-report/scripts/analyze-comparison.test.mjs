@@ -211,3 +211,39 @@ describe('analyze: weekly leverage series', () => {
     );
   });
 });
+
+describe('analyze: reopened issues and human touch-ups', () => {
+  // W42: an archon PR with one terminal touch-up whose closed issue was reopened, and a local PR.
+  const prs = () => [
+    pr('2026-10-13T10:00:00Z', {
+      commits: [
+        { trailers: [{ key: 'Shipped-Via', value: 'archon' }] },
+        { trailers: [{ key: 'Shipped-Via', value: 'terminal' }] },
+      ],
+      closingIssues: [{ repo: 'acme/app', number: 9, createdAt: '2026-10-12T00:00:00Z', reopenedAt: '2026-10-15T00:00:00Z' }],
+    }),
+    pr('2026-10-14T10:00:00Z'),
+  ];
+
+  it('gives each week its reopened-issue rate and human touch-ups per PR', () => {
+    const model = analyze({ config, todayDate: '2026-10-25', prs: prs(), events: [ARCHON] });
+    const w42 = model.quality.weeks.find((w) => w.week === '2026-W42');
+    assert.equal(w42.reopened, 1);
+    assert.equal(w42.reopenRate, 0.5);
+    assert.equal(w42.humanTouchUps, 1);
+    assert.equal(w42.touchUpsPerPr, 0.5);
+    const w43 = model.quality.weeks.find((w) => w.week === '2026-W43'); // none merged
+    assert.equal(w43.reopenRate, null);
+    assert.equal(w43.touchUpsPerPr, null);
+  });
+
+  it('compares channels on both over the same weeks', () => {
+    const model = analyze({ config, todayDate: '2026-10-25', prs: prs(), events: [ARCHON] });
+    const archon = model.comparison.channels.find((c) => c.channel === 'archon');
+    const local = model.comparison.channels.find((c) => c.channel === 'local');
+    assert.equal(archon.reopenRate, 1);
+    assert.equal(archon.touchUpsPerPr, 1);
+    assert.equal(local.reopenRate, 0);
+    assert.equal(local.touchUpsPerPr, 0);
+  });
+});

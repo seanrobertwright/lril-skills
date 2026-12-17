@@ -144,6 +144,8 @@ describe('renderHtml: same-period comparison', () => {
     assert.match(view, /only the whole weeks that start on or after 2026-10-09/);
     assert.match(view, /<td>archon<\/td><td class="n">1 \(1 stamped\)<\/td><td class="n">0\.5<\/td>/);
     assert.match(view, /<td>local \(terminal or Quay\)<\/td><td class="n">2 \(2 inferred\)<\/td><td class="n">1\.0<\/td>/);
+    assert.match(view, /<th scope="col">Closed issue reopened<\/th>/);
+    assert.match(view, /<th scope="col">Human touch-ups per PR<\/th>/);
   });
 
   it('says so when no whole week has passed since Archon was adopted', () => {
@@ -161,8 +163,10 @@ describe('renderHtml: weekly series', () => {
       'Median lead time per week, in hours',
       'Reverted per week',
       'Followed up per week',
+      'Closed issue reopened per week',
       'Review rounds per PR per week',
       'Failed CI runs per PR per week',
+      'Human touch-ups per PR per week',
       'Merged PRs per hands-on hour per week',
       'Tokens per merged archon PR per week',
     ]) {

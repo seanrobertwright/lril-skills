@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, a same-period comparison of every channel over the weeks since Archon was adopted (did Archon help?), the Software Factory channel, a limitations section, and markers for the dated events in events.yaml on every chart, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, reopened issues, review and CI churn, human touch-ups), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, a same-period comparison of every channel over the weeks since Archon was adopted (did Archon help?), the Software Factory channel, a limitations section, and markers for the dated events in events.yaml on every chart, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
 ---
 
 # Shipping Report
@@ -139,8 +139,11 @@ poor results does not look like success:
   only, so a revert commit on another branch counts only once it arrives in a merged PR.
 - **Followed up**: share of merged PRs that a `fix:` PR in the same repo, merged within 14 days,
   touches the same files as, or names an issue the PR closes. The latest 14 days are not final.
+- **Closed issue reopened**: share of merged PRs that close an issue reopened after the merge.
 - **Review rounds per PR** and **failed CI runs per PR**: reviews by anyone but the author, and
   failing check runs, before the merge.
+- **Human touch-ups per PR**: terminal or Quay commits on a factory, archon or cloud PR, averaged
+  over every merged PR. Only stamped PRs can have them.
 
 Until a PR's channel is known it is counted as `local`.
 
