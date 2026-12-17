@@ -38,7 +38,7 @@
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { effortOf } from './effort.mjs';
-import { exclusionReason } from './filters.mjs';
+import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
@@ -160,13 +160,8 @@ function matchingRuns(pr, mergedMs, runIndex) {
 function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
   const repos = new Map();
   for (const run of archonRuns) {
-    if (!isCompletedImplementRun(run)) continue;
+    if (!isCompletedImplementRun(run) || !runCounts(run, config, todayDate)) continue;
     const k = repoKey(run.repo);
-    if (config.exclude.includes(k)) continue;
-    const startedMs = parseTimestamp(run.startedAt);
-    if (startedMs === null) continue;
-    const startedDate = dateInZone(startedMs, config.timeZone);
-    if (startedDate < config.baseline || startedDate > todayDate) continue;
     if (!repos.has(k)) repos.set(k, { repo: run.repo, completedRuns: 0, matchedRuns: 0 });
     const row = repos.get(k);
     row.completedRuns += 1;
@@ -253,8 +248,7 @@ export function analyze({
       dropped['bad timestamp'] += 1;
       continue;
     }
-    const mergedDate = dateInZone(merged, timeZone);
-    if (mergedDate < baseline || mergedDate > todayDate) {
+    if (!inReportRange(merged, config, todayDate)) {
       dropped['outside range'] += 1;
       continue;
     }
@@ -268,7 +262,7 @@ export function analyze({
       url: pr.url,
       mergedAt: pr.mergedAt,
       mergedMs: merged,
-      mergedDate,
+      mergedDate: dateInZone(merged, timeZone),
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
       channel: channelOf(pr),

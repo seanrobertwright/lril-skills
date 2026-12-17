@@ -27,22 +27,21 @@
  * are null. When Archon could not be read, every Archon figure is null.
  */
 
-import { dateInZone, hoursBetween, parseTimestamp } from './dates.mjs';
+import { hoursBetween, parseTimestamp } from './dates.mjs';
+import { inReportRange, runCounts } from './filters.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { CHANNELS } from './quality.mjs';
 
 export const GAP_MINUTES = 30;
 
 /** Hands-on hours and the number of joined sessions. */
-function handsOn(sessions, { baseline, timeZone }, todayDate) {
+function handsOn(sessions, config, todayDate) {
   const times = [];
   for (const s of sessions) {
     if (archonWorktreeRepo(s.cwd) !== null) continue;
     for (const t of s.timestamps ?? []) {
       const ms = parseTimestamp(t);
-      if (ms === null) continue;
-      const date = dateInZone(ms, timeZone);
-      if (date >= baseline && date <= todayDate) times.push(ms);
+      if (inReportRange(ms, config, todayDate)) times.push(ms);
     }
   }
   times.sort((a, b) => a - b);
@@ -69,17 +68,6 @@ const WASTED = new Set(['cancelled', 'failed']);
 
 const ratio = (n, d) => (d ? n / d : null);
 const runTokens = (run) => (run.tokens ? run.tokens.input + run.tokens.output : 0);
-
-/** The Archon runs charged to the report: started from the baseline to today, outside excluded repos. */
-function chargedRuns(archonRuns, { baseline, exclude, timeZone }, todayDate) {
-  return archonRuns.filter((run) => {
-    if (run.repo && exclude.includes(String(run.repo).toLowerCase())) return false;
-    const ms = parseTimestamp(run.startedAt);
-    if (ms === null) return false;
-    const date = dateInZone(ms, timeZone);
-    return date >= baseline && date <= todayDate;
-  });
-}
 
 /** Archon's run count, wasted-run rate, tokens and API-equivalent cost. */
 function archonCost(runs, archonPrs) {
@@ -119,7 +107,7 @@ const UNREAD = {
 export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate }) {
   const hands = handsOn(sessions, config, todayDate);
   const merged = (channel) => prs.filter((pr) => pr.channel === channel).length;
-  const archon = archonProblem === null ? archonCost(chargedRuns(archonRuns, config, todayDate), merged('archon')) : UNREAD;
+  const archon = archonProblem === null ? archonCost(archonRuns.filter((run) => runCounts(run, config, todayDate)), merged('archon')) : UNREAD;
   const channels = CHANNELS.map((channel) => {
     const n = merged(channel);
     const tokens = channel === 'archon' ? archon.tokens : null;
