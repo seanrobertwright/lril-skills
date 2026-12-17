@@ -21,7 +21,8 @@
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
- *     comparison: { since, weeks: [week], handsOnHours,                         // see comparisonOf
+ *     comparison: { since, from, to, weeks: [week], handsOnHours,  // see comparisonOf; from and to
+ *                                                                   // are null when weeks is empty
  *                   channels: [{ channel, ...figures }], total: { ...figures } },
  *       // figures: merged, stamped, perWeek, medianPrTimeHours, medianLeadTimeHours,
  *       //          issueClosingShare, the RATE_FIELDS rates, prsPerHandsOnHour, tokensPerPr
@@ -351,6 +352,8 @@ function comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem
   });
   return {
     since,
+    from: periodWeeks.length ? periodWeeks[0].start : null,
+    to: periodWeeks.length ? todayDate : null,
     weeks: periodWeeks.map((w) => w.week),
     handsOnHours: effort.handsOnHours,
     channels,

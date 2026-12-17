@@ -68,3 +68,105 @@ describe('renderHtml: event markers', () => {
     assert.ok(html.includes('&lt;script&gt;x&lt;/script&gt;'));
   });
 });
+
+/** The part of the page from an h2 heading to the next h2. */
+function section(html, heading) {
+  const start = html.indexOf(`<h2>${heading}</h2>`);
+  assert.notEqual(start, -1, `the dashboard has a "${heading}" section`);
+  const end = html.indexOf('<h2>', start + 1);
+  return html.slice(start, end === -1 ? undefined : end);
+}
+
+const stampedVia = (channel) => ({ commits: [{ trailers: [{ key: 'Shipped-Via', value: channel }] }] });
+
+describe('renderHtml: Software Factory', () => {
+  it('shows the "no runs yet" placeholder while nothing matches', () => {
+    const html = renderHtml(fullModel());
+    const factory = section(html, 'Software Factory');
+    assert.match(factory, /Software Factory: no runs yet/);
+    assert.match(factory, /no factory matcher is set/i);
+  });
+
+  it('says the matcher is set but has matched nothing', () => {
+    const html = renderHtml(fullModel({ config: { ...config, factory: { workflows: ['*:factory-*'] } } }));
+    const factory = section(html, 'Software Factory');
+    assert.match(factory, /Software Factory: no runs yet/);
+    assert.doesNotMatch(factory, /no factory matcher is set/i);
+  });
+
+  it('shows data once a run matches', () => {
+    const html = renderHtml(
+      fullModel({
+        config: { ...config, factory: { packs: ['octo.factory'] } },
+        prs: [pr('2026-10-14T10:00:00Z', { closingIssues: [{ repo: 'acme/app', number: 9, createdAt: '2026-10-13T00:00:00Z' }] })],
+        archonRuns: [
+          { id: 'f1', repo: 'acme/app', workflow: 'octo/x:build', pack: 'octo.factory', status: 'completed', ticket: 9, startedAt: '2026-10-13T08:00:00Z', tokens: { input: 900, output: 100 } },
+        ],
+      }),
+    );
+    const factory = section(html, 'Software Factory');
+    assert.doesNotMatch(factory, /no runs yet/);
+    assert.match(factory, /1 factory run/);
+    assert.match(factory, /1 merged PR \(1 inferred\)/);
+  });
+});
+
+describe('renderHtml: limitations', () => {
+  it('states each limitation, with the inferred share and the Archon match rate', () => {
+    const model = fullModel({
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-14T10:00:00Z', { ...stampedVia('archon') }), pr('2026-10-15T10:00:00Z', { headRef: 'feat/issue-4' })],
+      archonRuns: [
+        { id: 'a', repo: 'acme/app', workflow: 'x:implement', status: 'completed', ticket: 4, startedAt: '2026-10-14T08:00:00Z' },
+        { id: 'b', repo: 'acme/app', workflow: 'x:implement', status: 'completed', ticket: 99, startedAt: '2026-10-14T08:00:00Z' },
+      ],
+    });
+    const limits = section(renderHtml(model), 'Limitations');
+    assert.match(limits, /2 of 3 merged PRs have an inferred channel/);
+    assert.match(limits, /Quay.*cannot be told apart from plain-terminal work/s);
+    assert.match(limits, /Archon history starts 2026-10-09/);
+    assert.match(limits, /Archon match rate: 50% \(1 of 2 completed implement runs matched to a merged PR\)/);
+  });
+
+  it('says when Archon could not be read', () => {
+    const model = fullModel({ archonProblem: 'the archon command is not installed' });
+    const limits = section(renderHtml(model), 'Limitations');
+    assert.match(limits, /Archon runs could not be read \(the archon command is not installed\)/);
+  });
+});
+
+describe('renderHtml: same-period comparison', () => {
+  it('compares the channels over the weeks since Archon was adopted', () => {
+    const model = fullModel({
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stampedVia('archon')), pr('2026-10-14T10:00:00Z'), pr('2026-10-20T10:00:00Z')],
+    });
+    const view = section(renderHtml(model), 'Did Archon help?');
+    assert.match(view, /2 weeks from 2026-10-12 to 2026-10-25/);
+    assert.match(view, /only the whole weeks that start on or after 2026-10-09/);
+    assert.match(view, /<td>archon<\/td><td class="n">1 \(1 stamped\)<\/td><td class="n">0\.5<\/td>/);
+    assert.match(view, /<td>local \(terminal or Quay\)<\/td><td class="n">2 \(2 inferred\)<\/td><td class="n">1\.0<\/td>/);
+  });
+
+  it('says so when no whole week has passed since Archon was adopted', () => {
+    const model = analyze({ config, todayDate: '2026-10-10', prs: [], events: [ARCHON] });
+    const view = section(renderHtml(model), 'Did Archon help?');
+    assert.match(view, /No whole week since 2026-10-09 yet/);
+  });
+});
+
+describe('renderHtml: weekly series', () => {
+  it('charts lead time, each quality rate and leverage per week', () => {
+    const html = renderHtml(fullModel());
+    const labels = charts(html).map((svg) => /aria-label="([^"]*)"/.exec(svg)[1]);
+    for (const label of [
+      'Median lead time per week, in hours',
+      'Reverted per week',
+      'Followed up per week',
+      'Review rounds per PR per week',
+      'Failed CI runs per PR per week',
+      'Merged PRs per hands-on hour per week',
+      'Tokens per merged archon PR per week',
+    ]) {
+      assert.ok(labels.includes(label), `a chart labelled "${label}" (found: ${labels.join('; ')})`);
+    }
+  });
+});
