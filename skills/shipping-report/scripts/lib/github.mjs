@@ -81,7 +81,7 @@ function graphqlRateLimited(body) {
   }
 }
 
-export const MAX_RATE_LIMIT_RETRIES = 10;
+const MAX_RATE_LIMIT_RETRIES = 10;
 const SECONDARY_WAIT_MS = 60_000;
 
 /**
@@ -104,7 +104,7 @@ function rateLimitWait({ status, headers, body }, stderr, nowMs, attempt) {
 }
 
 /** Block the thread for `ms` milliseconds; the whole collector is synchronous. */
-export function sleepSync(ms) {
+function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
