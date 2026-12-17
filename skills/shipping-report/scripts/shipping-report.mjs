@@ -10,7 +10,8 @@
  *                                          install the Shipped-Via stamp hook and re-run its
  *                                          sweep (see install-hook.mjs); a report run never does
  *
- * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
+ * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, events.yaml (dated
+ * events, shown as markers on every chart; see lib/events.mjs), prs.jsonl,
  * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
  * what is new), and one dashboard per run in reports/. Archon's run history (`archon workflow
  * runs`, run from the current folder) and the Claude Code sessions are read fresh on every run,
@@ -26,6 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { analyze } from './lib/analyze.mjs';
 import { ArchonUnavailable, archonRunner, readArchonRuns } from './lib/archon.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
+import { ARCHON_ADOPTED, loadEvents } from './lib/events.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
 import { collect } from './lib/collect.mjs';
 import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.mjs';
@@ -76,6 +78,9 @@ export function main(
   const dir = dataDir(env);
   const { config, file, created } = loadConfig(dir);
   if (created) log(`Created ${file} with default settings.`);
+  // Read before any fetch, so a malformed events.yaml stops the run before it spends API calls.
+  const events = loadEvents(dir);
+  if (events.created) log(`Created ${events.file} with Archon adoption (${ARCHON_ADOPTED}) and an undated Software Factory entry.`);
   const todayDate = today(config.timeZone, nowMs);
 
   if (!opts.offline) {
@@ -110,6 +115,7 @@ export function main(
     prs: readPrs(dir),
     commits: readRevertCommits(dir),
     config,
+    events: events.events,
     todayDate,
     archonRuns,
     archonProblem,

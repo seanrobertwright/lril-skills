@@ -221,6 +221,15 @@ describe('main', () => {
       assert.ok(fs.existsSync(path.join(dir, 'config.json')));
       assert.match(logs[0], /^Created .*config\.json with default settings\.$/);
     }));
+
+  it('seeds events.yaml on first run and says so', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-01-01', exclude: [], timeZone: 'UTC' });
+      const logs = [];
+      main(['--offline'], { env: { SHIPPING_REPORT_HOME: dir, CLAUDE_CONFIG_DIR: dir }, archon: noArchon, nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: (m) => logs.push(m) });
+      assert.ok(fs.existsSync(path.join(dir, 'events.yaml')));
+      assert.ok(logs.some((m) => /^Created .*events\.yaml with Archon adoption \(2026-10-09\) and an undated Software Factory entry\.$/.test(m)));
+    }));
 });
 
 describe('command line', () => {
@@ -233,6 +242,17 @@ describe('command line', () => {
       });
       assert.equal(res.status, 2);
       assert.match(res.stderr, /baseline: "2026-02-30" is not a real date/);
+      assert.ok(!fs.existsSync(path.join(dir, 'reports')));
+    }));
+
+  it('stops on a malformed events.yaml, naming the entry, before writing a report', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-01-01', exclude: [], timeZone: 'UTC' });
+      fs.writeFileSync(path.join(dir, 'events.yaml'), '- name: Archon adopted\n  date: 2026-10-09\n- name: Quay first used\n  date: 2026-09-31\n');
+      const res = spawnSync(process.execPath, [SCRIPT, '--offline'], { env: cliEnv(dir), encoding: 'utf8' });
+      assert.equal(res.status, 2);
+      assert.match(res.stderr, /events\.yaml is not valid/);
+      assert.match(res.stderr, /entry 2 \("Quay first used"\): date "2026-09-31" is not a real date/);
       assert.ok(!fs.existsSync(path.join(dir, 'reports')));
     }));
 
