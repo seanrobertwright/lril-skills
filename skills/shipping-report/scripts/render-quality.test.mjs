@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { renderHtml, renderMarkdown } from './lib/render.mjs';
+
+function rates(extra) {
+  return {
+    merged: 0,
+    reverted: 0,
+    followedUp: 0,
+    revertRate: null,
+    followUpRate: null,
+    detailed: 0,
+    reviewRounds: 0,
+    failedChecks: 0,
+    reviewRoundsPerPr: null,
+    failedChecksPerPr: null,
+    ...extra,
+  };
+}
+
+function model(quality) {
+  return {
+    range: { from: '2026-03-02', to: '2026-03-15', timeZone: 'UTC' },
+    totals: { mergedPrs: 4, medianPrTimeHours: 5, weeks: 2, dropped: {} },
+    weeks: [
+      { week: '2026-W10', start: '2026-03-02', merged: 4, medianPrTimeHours: 5 },
+      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null },
+    ],
+    prs: [],
+    quality,
+  };
+}
+
+const QUALITY = {
+  followUpDays: 14,
+  totals: rates({ merged: 4, reverted: 1, followedUp: 2, revertRate: 0.25, followUpRate: 0.5, detailed: 4, reviewRounds: 6, failedChecks: 3, reviewRoundsPerPr: 1.5, failedChecksPerPr: 0.75 }),
+  weeks: [
+    { week: '2026-W10', start: '2026-03-02', ...rates({ merged: 4, reverted: 1, followedUp: 2, revertRate: 0.25, followUpRate: 0.5, detailed: 4, reviewRounds: 6, failedChecks: 3, reviewRoundsPerPr: 1.5, failedChecksPerPr: 0.75 }) },
+    { week: '2026-W11', start: '2026-03-09', ...rates({}) },
+  ],
+  channels: [
+    { channel: 'archon', ...rates({ merged: 3, reverted: 1, followedUp: 1, revertRate: 1 / 3, followUpRate: 1 / 3, detailed: 3, reviewRounds: 6, failedChecks: 3, reviewRoundsPerPr: 2, failedChecksPerPr: 1 }) },
+    { channel: 'local', ...rates({ merged: 1, followedUp: 1, revertRate: 0, followUpRate: 1, detailed: 1, reviewRoundsPerPr: 0, failedChecksPerPr: 0 }) },
+  ],
+};
+
+describe('renderHtml: quality', () => {
+  it('shows revert, follow-up and churn rates per channel', () => {
+    const html = renderHtml(model(QUALITY));
+    assert.ok(html.includes('<h2>Quality</h2>'));
+    assert.ok(
+      html.includes('<tr><td>archon</td><td class="n">3</td><td class="n">33%</td><td class="n">33%</td><td class="n">2.0</td><td class="n">1.0</td></tr>'),
+    );
+    assert.ok(
+      html.includes('<tr><td>local</td><td class="n">1</td><td class="n">0%</td><td class="n">100%</td><td class="n">0.0</td><td class="n">0.0</td></tr>'),
+    );
+  });
+
+  it('shows the same rates per week, newest first, with a dash where there is nothing to rate', () => {
+    const html = renderHtml(model(QUALITY));
+    const w11 = '<tr><td>2026-W11</td><td>2026-03-09</td><td class="n">0</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>';
+    const w10 = '<tr><td>2026-W10</td><td>2026-03-02</td><td class="n">4</td><td class="n">25%</td><td class="n">50%</td><td class="n">1.5</td><td class="n">0.8</td></tr>';
+    assert.ok(html.includes(w11));
+    assert.ok(html.indexOf(w11) < html.indexOf(w10));
+  });
+
+  it('states the follow-up window', () => {
+    assert.match(renderHtml(model(QUALITY)), /fix: PR within 14 days/);
+  });
+
+  it('escapes channel names', () => {
+    const hostile = { ...QUALITY, channels: [{ channel: '<b>x</b>', ...rates({ merged: 1 }) }] };
+    const html = renderHtml(model(hostile));
+    assert.ok(!html.includes('<b>x</b>'));
+    assert.ok(html.includes('&lt;b&gt;x&lt;/b&gt;'));
+  });
+
+  it('refuses a quality section of the wrong shape', () => {
+    assert.throws(() => renderHtml(model({ weeks: 'no' })), /report model is not valid/);
+  });
+});
+
+describe('renderMarkdown: quality', () => {
+  it('summarises the quality totals in one line', () => {
+    const md = renderMarkdown(model(QUALITY), null);
+    assert.match(md, /- Quality: 25% reverted, 50% followed up by a fix within 14 days, 1\.5 review rounds and 0\.8 failed CI runs per PR/);
+  });
+});

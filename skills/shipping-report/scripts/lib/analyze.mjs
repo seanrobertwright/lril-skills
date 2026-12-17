@@ -1,6 +1,6 @@
 /**
- * The analyzer: a pure function from a snapshot of stored PRs plus the config to a report model.
- * It reads no files and no clock; `todayDate` is passed in.
+ * The analyzer: a pure function from a snapshot of stored PRs and revert commits plus the config
+ * to a report model. It reads no files and no clock; `todayDate` is passed in.
  *
  * Report model:
  *   {
@@ -10,10 +10,14 @@
  *               'outside range' } },
  *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosingPrs, noIssuePrs,
  *                issueClosingShare, medianLeadTimeHours }],                      // every ISO week in range, oldest first
- *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
- *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours }],
- *                                                             // newest first
+ *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours, channel,
+ *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
+ *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
+ *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
+ *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *   }
+ *
+ * Quality signals and their rates are defined in quality.mjs.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
@@ -24,6 +28,7 @@
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
+import { channelOf, qualityFlags, qualityRates } from './quality.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -69,7 +74,7 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, config, todayDate }) {
+export function analyze({ prs, commits = [], config, todayDate }) {
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
   const counted = [];
@@ -102,6 +107,8 @@ export function analyze({ prs, config, todayDate }) {
       mergedDate,
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
+      channel: channelOf(pr),
+      quality: pr.quality ?? null,
       ...linkage(pr.closingIssues, merged),
     });
   }
@@ -109,6 +116,11 @@ export function analyze({ prs, config, todayDate }) {
   counted.sort((a, b) => b.mergedMs - a.mergedMs || a.id.localeCompare(b.id));
   const firstMerge = counted.length ? counted[counted.length - 1].mergedDate : null;
   const from = firstMerge && firstMerge > baseline ? firstMerge : baseline;
+
+  const flags = qualityFlags(
+    counted,
+    commits.filter((c) => !exclusionReason(c, config)),
+  );
 
   const byWeek = new Map();
   for (const pr of counted) {
@@ -133,6 +145,8 @@ export function analyze({ prs, config, todayDate }) {
           };
         });
 
+  const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
+
   return {
     range: { from, to: todayDate, timeZone },
     totals: {
@@ -144,6 +158,7 @@ export function analyze({ prs, config, todayDate }) {
       dropped,
     },
     weeks,
-    prs: counted.map(({ mergedMs, ...rest }) => rest),
+    prs: rows,
+    quality: qualityRates(rows, weeks),
   };
 }

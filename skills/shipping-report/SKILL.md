@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, and produces a self-contained HTML dashboard of merged PRs per week, PR time (opened to merged), the share that close a linked issue, and lead time (issue opened to merged), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, and produces a self-contained HTML dashboard of merged PRs per week, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged) and quality signals (reverts, follow-up fixes, review and CI churn), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
 ---
 
 # Shipping Report
@@ -36,11 +36,19 @@ The script:
   issue was opened and last reopened
 - drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
   upstream merged into it)
-- stores the PRs in `~/.productivity/prs.jsonl`
+- reads the quality detail of each PR that has none stored yet (one GitHub call per PR): body,
+  merge commit, files, commit messages, reviews and failed CI check runs. A PR whose detail cannot
+  be read is named on stderr and reported without it
+- searches GitHub's commit search once for the user's revert commits ("This reverts commit") in
+  the same date range, so a revert pushed straight to a default branch is seen. If that search
+  fails, the reason goes to stderr and the revert commits stored before are used
+- stores the PRs in `~/.productivity/prs.jsonl` and the revert commits in
+  `~/.productivity/revert-commits.jsonl`
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
-A full search from 2026-01-01 takes under a minute. Add `--offline` to report from the stored PRs
+The search takes under a minute. The first run also reads every PR's quality detail, one call per
+PR, so it takes longer; later runs read only new PRs. Add `--offline` to report from the stored PRs
 without searching GitHub.
 
 | Exit code | Meaning | What you do |
@@ -56,6 +64,22 @@ Paste the summary from stdout into chat as it is, then open the dashboard for th
 which defaults it used and how to change them (below).
 
 Do not add numbers of your own. Everything the user sees comes from the script.
+
+## Quality signals
+
+The dashboard's Quality section shows these per channel and per week, so that shipping fast with
+poor results does not look like success:
+
+- **Reverted**: share of merged PRs that a later revert names by PR number, URL or merge commit.
+  A revert is a merged PR whose title starts with "Revert" or whose commit says "This reverts
+  commit", or a revert commit on a default branch. GitHub's commit search covers default branches
+  only, so a revert commit on another branch counts only once it arrives in a merged PR.
+- **Followed up**: share of merged PRs that a `fix:` PR in the same repo, merged within 14 days,
+  touches the same files as, or names an issue the PR closes. The latest 14 days are not final.
+- **Review rounds per PR** and **failed CI runs per PR**: reviews by anyone but the author, and
+  failing check runs, before the merge.
+
+Until a PR's channel is known it is counted as `local`.
 
 ## Settings
 
