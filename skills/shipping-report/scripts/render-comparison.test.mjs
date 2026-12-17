@@ -175,6 +175,21 @@ describe('renderHtml: weekly series', () => {
   });
 });
 
+describe('renderHtml: weekly factory tokens', () => {
+  it('charts tokens per merged factory PR only once a factory run matches', () => {
+    const run = { id: 'f1', repo: 'acme/app', workflow: 'octo/sf:factory-build', status: 'completed', ticket: 5, startedAt: '2026-10-13T08:00:00Z', tokens: { input: 900, output: 100 } };
+    const closes5 = () => pr('2026-10-13T10:00:00Z', { closingIssues: [{ repo: 'acme/app', number: 5, createdAt: '2026-10-12T00:00:00Z' }] });
+    const label = 'Tokens per merged factory PR per week';
+    const without = renderHtml(fullModel({ prs: [closes5()], archonRuns: [run] }));
+    assert.ok(!without.includes(label));
+    const factoryConfig = { ...config, factory: { workflows: ['*:factory-*'] } };
+    const html = renderHtml(fullModel({ config: factoryConfig, prs: [closes5()], archonRuns: [run] }));
+    const svg = charts(html).find((c) => c.includes(`aria-label="${label}"`));
+    assert.ok(svg, 'a factory token chart');
+    assert.match(svg, /1\.0k factory tokens, 1\.0k per merged factory PR/);
+  });
+});
+
 describe('renderMarkdown: comparison and factory', () => {
   it('gives each channel’s merged PRs a week over the comparison weeks, and the factory state', () => {
     const model = fullModel({

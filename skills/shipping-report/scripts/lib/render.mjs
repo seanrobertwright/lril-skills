@@ -515,6 +515,15 @@ ${charts}
 </details>`;
 }
 
+/**
+ * The weekly token series in the effort model, one chart each. The factory chart is drawn only
+ * once a factory run has a token record (see effort.mjs weeklySeries).
+ */
+const TOKEN_SERIES = [
+  { channel: 'archon', tokens: 'archonTokens', perPr: 'tokensPerArchonPr' },
+  { channel: 'factory', tokens: 'factoryTokens', perPr: 'tokensPerFactoryPr' },
+];
+
 /** The leverage and cost section. Empty when the model has no effort. */
 function effortSection(effort, events) {
   if (!effort) return '';
@@ -527,14 +536,21 @@ function effortSection(effort, events) {
     format: (v) => v.toFixed(1),
     events,
   });
-  const tokenChart = barChartSvg({
-    weeks,
-    pick: (w) => w.tokensPerArchonPr,
-    label: 'Tokens per merged archon PR per week',
-    describe: (w) => `Week of ${w.start} (${w.week}): ${formatTokens(w.archonTokens)} archon tokens, ${formatTokens(w.tokensPerArchonPr)} per merged archon PR`,
-    format: formatTokens,
-    events,
-  });
+  const tokenCharts = TOKEN_SERIES.filter(({ channel, tokens }) => channel === 'archon' || weeks.some((w) => typeof w[tokens] === 'number'))
+    .map(({ channel, tokens, perPr }) => {
+      const chart = barChartSvg({
+        weeks,
+        pick: (w) => w[perPr],
+        label: `Tokens per merged ${channel} PR per week`,
+        describe: (w) => `Week of ${w.start} (${w.week}): ${formatTokens(w[tokens])} ${channel} tokens, ${formatTokens(w[perPr])} per merged ${channel} PR`,
+        format: formatTokens,
+        events,
+      });
+      return `<h3>Tokens per merged ${channel} PR per week</h3>
+<p class="note">The tokens of the ${channel} runs started in a week, failed and cancelled ones included, over the ${channel} PRs merged that week. A week with no merged ${channel} PR has no bar.</p>
+${chart}`;
+    })
+    .join('\n');
   const shown = effort.channels.filter((c) => c.merged > 0 || (c.tokens ?? 0) > 0);
   const cellsOf = (r) =>
     [r.merged, formatPerHour(r.prsPerHandsOnHour), formatTokens(r.tokens), formatTokens(r.tokensPerPr)]
@@ -549,9 +565,7 @@ ${archonRunsNote(effort.archon)}
 <h3>Merged PRs per hands-on hour per week</h3>
 <p class="note">A week's hands-on hours are those of the sessions that started in it. A week with no hands-on hours has no bar.</p>
 ${leverageChart}
-<h3>Tokens per merged archon PR per week</h3>
-<p class="note">The tokens of the archon runs started in a week, failed and cancelled ones included, over the archon PRs merged that week. A week with no merged archon PR has no bar.</p>
-${tokenChart}`;
+${tokenCharts}`;
 }
 
 /** The Archon wasted-run rate and cost, as one note. */

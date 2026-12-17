@@ -167,7 +167,8 @@ tokens per merged PR:
   the API would have charged, not what was paid.
 
 Every week also gets its hands-on hours, merged PRs per hands-on hour, and tokens per merged
-archon PR, charted beside the weekly quality rates.
+archon PR (and per merged factory PR, once a factory run matches), charted beside the weekly
+quality rates.
 
 ## Did Archon help?
 

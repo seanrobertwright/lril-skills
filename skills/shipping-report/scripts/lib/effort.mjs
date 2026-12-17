@@ -65,29 +65,45 @@ function handsOn(sessions, config, todayDate) {
   return { handsOnHours: spans.reduce((sum, s) => sum + s.hours, 0), sessions: spans.length, spans };
 }
 
+const ENDED = new Set(['completed', 'cancelled', 'failed']);
+const WASTED = new Set(['cancelled', 'failed']);
+
+const ratio = (n, d) => (d ? n / d : null);
+const runTokens = (run) => (run.tokens ? run.tokens.input + run.tokens.output : 0);
+const sumTokens = (runs) => runs.reduce((sum, run) => sum + runTokens(run), 0);
+const sumCost = (runs) => runs.reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
+
+/** Tokens per ISO week of each run's start. */
+function tokensByWeek(runs, timeZone) {
+  const byWeek = new Map();
+  for (const run of runs) {
+    const week = isoWeek(parseTimestamp(run.startedAt), timeZone);
+    byWeek.set(week, (byWeek.get(week) ?? 0) + runTokens(run));
+  }
+  return byWeek;
+}
+
 /**
  * The leverage series: for each week in `weeks`, the hands-on hours of the joined sessions that
- * started in it, its merged PRs per hands-on hour, and the tokens of the archon (non-factory)
- * runs that started in it per merged archon PR that week. Archon figures are null when Archon
- * could not be read.
+ * started in it, its merged PRs per hands-on hour, and for archon and factory the tokens of that
+ * channel's runs that started in it per merged PR of that channel that week. `channelTokens` says
+ * which channels have a token record at all (see effortOf); a channel without one has null tokens.
  */
-function weeklySeries({ weeks, spans, prs, runs, available, isFactory, timeZone }) {
+function weeklySeries({ weeks, spans, prs, runs, channelTokens, timeZone }) {
   const hoursByWeek = new Map();
   for (const s of spans) {
     const week = isoWeek(s.startMs, timeZone);
     hoursByWeek.set(week, (hoursByWeek.get(week) ?? 0) + s.hours);
   }
-  const tokensByWeek = new Map();
-  for (const run of runs) {
-    if (isFactory(run)) continue;
-    const week = isoWeek(parseTimestamp(run.startedAt), timeZone);
-    tokensByWeek.set(week, (tokensByWeek.get(week) ?? 0) + runTokens(run));
-  }
+  const archonByWeek = tokensByWeek(runs.archon, timeZone);
+  const factoryByWeek = tokensByWeek(runs.factory, timeZone);
   return weeks.map(({ week, start }) => {
     const weekPrs = prs.filter((pr) => pr.week === week);
     const handsOnHours = hoursByWeek.get(week) ?? 0;
-    const archonTokens = available ? (tokensByWeek.get(week) ?? 0) : null;
-    const archonPrs = weekPrs.filter((pr) => pr.channel === 'archon').length;
+    const tokensOf = (channel, byWeek) => (channelTokens[channel] === null ? null : (byWeek.get(week) ?? 0));
+    const perPr = (tokens, channel) => (tokens === null ? null : ratio(tokens, weekPrs.filter((pr) => pr.channel === channel).length));
+    const archonTokens = tokensOf('archon', archonByWeek);
+    const factoryTokens = tokensOf('factory', factoryByWeek);
     return {
       week,
       start,
@@ -95,35 +111,32 @@ function weeklySeries({ weeks, spans, prs, runs, available, isFactory, timeZone 
       merged: weekPrs.length,
       prsPerHandsOnHour: ratio(weekPrs.length, handsOnHours),
       archonTokens,
-      tokensPerArchonPr: archonTokens === null ? null : ratio(archonTokens, archonPrs),
+      tokensPerArchonPr: perPr(archonTokens, 'archon'),
+      factoryTokens,
+      tokensPerFactoryPr: perPr(factoryTokens, 'factory'),
     };
   });
 }
 
-const ENDED = new Set(['completed', 'cancelled', 'failed']);
-const WASTED = new Set(['cancelled', 'failed']);
-
-const ratio = (n, d) => (d ? n / d : null);
-const runTokens = (run) => (run.tokens ? run.tokens.input + run.tokens.output : 0);
-
 /** The figures in `effort.archon` besides `available`; each is null when Archon could not be read. */
 export const ARCHON_COST_KEYS = ['runs', 'wastedRuns', 'wastedRate', 'tokens', 'wastedTokens', 'costUsd', 'costPerPrUsd'];
 
-/** Archon's run count, wasted-run rate, tokens and API-equivalent cost. */
-function archonCost(runs, archonPrs, isFactory) {
-  const ended = runs.filter((run) => ENDED.has(run.status));
+/**
+ * Archon's run count, wasted-run rate, tokens and API-equivalent cost over every run (`all`), and
+ * the cost per merged archon PR over the non-factory runs (`archon`).
+ */
+function archonCost({ all, archon }, archonPrs) {
+  const ended = all.filter((run) => ENDED.has(run.status));
   const wasted = ended.filter((run) => WASTED.has(run.status));
-  const costUsd = runs.reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
-  const archonCostUsd = runs.filter((run) => !isFactory(run)).reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
   return {
     available: true,
     runs: ended.length,
     wastedRuns: wasted.length,
     wastedRate: ratio(wasted.length, ended.length),
-    tokens: runs.reduce((sum, run) => sum + runTokens(run), 0),
-    wastedTokens: wasted.reduce((sum, run) => sum + runTokens(run), 0),
-    costUsd,
-    costPerPrUsd: ratio(archonCostUsd, archonPrs),
+    tokens: sumTokens(all),
+    wastedTokens: sumTokens(wasted),
+    costUsd: sumCost(all),
+    costPerPrUsd: ratio(sumCost(archon), archonPrs),
   };
 }
 
@@ -135,19 +148,19 @@ const UNREAD = { available: false, ...Object.fromEntries(ARCHON_COST_KEYS.map((k
  *     channels: [{ channel, merged, prsPerHandsOnHour, tokens, tokensPerPr }],   // every channel in CHANNELS
  *     total: { merged, prsPerHandsOnHour, tokens, tokensPerPr },
  *     archon: { available, runs, wastedRuns, wastedRate, tokens, wastedTokens, costUsd, costPerPrUsd },
- *     weeks: [{ week, start, handsOnHours, merged, prsPerHandsOnHour, archonTokens, tokensPerArchonPr }] }
+ *     weeks: [{ week, start, handsOnHours, merged, prsPerHandsOnHour,
+ *               archonTokens, tokensPerArchonPr, factoryTokens, tokensPerFactoryPr }] }
  *                                                       // one per week in `weeks`; see weeklySeries
  */
 export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate, isFactory = () => false, weeks = [] }) {
   const { spans, ...hands } = handsOn(sessions, config, todayDate);
   const merged = (channel) => prs.filter((pr) => pr.channel === channel).length;
-  const counted = archonRuns.filter((run) => runCounts(run, config, todayDate));
-  const archon = archonProblem === null ? archonCost(counted, merged('archon'), isFactory) : UNREAD;
-  const factoryRuns = counted.filter(isFactory);
-  const sumTokens = (runs) => runs.reduce((sum, run) => sum + runTokens(run), 0);
+  const all = archonRuns.filter((run) => runCounts(run, config, todayDate));
+  const runs = { all, archon: all.filter((run) => !isFactory(run)), factory: all.filter(isFactory) };
+  const archon = archonProblem === null ? archonCost(runs, merged('archon')) : UNREAD;
   const channelTokens = {
-    archon: archon.available ? sumTokens(counted.filter((run) => !isFactory(run))) : null,
-    factory: archon.available && factoryRuns.length ? sumTokens(factoryRuns) : null,
+    archon: archon.available ? sumTokens(runs.archon) : null,
+    factory: archon.available && runs.factory.length ? sumTokens(runs.factory) : null,
   };
   const channels = CHANNELS.map((channel) => {
     const n = merged(channel);
@@ -171,6 +184,6 @@ export function effortOf({ prs, sessions, archonRuns, archonProblem, config, tod
       tokensPerPr: channels.some((c) => c.merged > 0 && c.tokens === null) ? null : ratio(archon.tokens, prs.length),
     },
     archon,
-    weeks: weeklySeries({ weeks, spans, prs, runs: counted, available: archon.available, isFactory, timeZone: config.timeZone }),
+    weeks: weeklySeries({ weeks, spans, prs, runs, channelTokens, timeZone: config.timeZone }),
   };
 }

@@ -165,6 +165,16 @@ describe('analyze: Software Factory channel', () => {
     assert.equal(tokens.archon, 100);
     assert.equal(model.effort.archon.tokens, 1100, 'factory runs are still Archon runs');
     assert.equal(model.comparison.channels[0].channel, 'factory');
+    const w42 = model.effort.weeks.find((w) => w.week === '2026-W42');
+    assert.equal(w42.factoryTokens, 1000);
+    assert.equal(w42.tokensPerFactoryPr, 1000);
+    assert.equal(w42.archonTokens, 100);
+    assert.equal(w42.tokensPerArchonPr, null);
+  });
+
+  it('has no weekly factory tokens while no run matches', () => {
+    const model = analyze({ config, todayDate: '2026-10-25', prs: [closes5()], events: [ARCHON], archonRuns: [run()] });
+    assert.ok(model.effort.weeks.every((w) => w.factoryTokens === null && w.tokensPerFactoryPr === null));
   });
 
   it('matches on the pack name too', () => {
