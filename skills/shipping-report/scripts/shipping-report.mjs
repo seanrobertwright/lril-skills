@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * shipping-report: collect merged PRs from GitHub (with the quality detail of any PR not fetched
- * before) and the revert commits pushed straight to a branch, store them, analyze them, and write
- * a dashboard.
+ * shipping-report: collect merged PRs from GitHub (with the quality detail and volume of any PR
+ * not fetched before), the revert commits pushed straight to a branch, and the direct pushes to the
+ * default branches of repos the user owns; store them, analyze them, and write a dashboard.
  *
  *     node shipping-report.mjs             fetch from GitHub, then report
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
@@ -11,11 +11,11 @@
  *                                          sweep (see install-hook.mjs); a report run never does
  *
  * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
- * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
- * what is new), and one dashboard per run in reports/. Archon's run history (`archon workflow
- * runs`, run from the current folder) and the Claude Code sessions are read fresh on every run,
- * offline included: Archon runs and sessions in Archon worktrees to infer each PR's channel,
- * Archon runs for token cost, and interactive sessions for hands-on hours. The chat summary goes to stdout;
+ * revert-commits.jsonl, direct-pushes.jsonl, cursors.json (how far each source has been read, so
+ * a run fetches only what is new), and one dashboard per run in reports/. Archon's run history
+ * (`archon workflow runs`, run from the current folder) and the Claude Code sessions are read
+ * fresh on every run, offline included: Archon runs and sessions in Archon worktrees to infer each
+ * PR's channel, Archon runs for token cost, and interactive sessions for hands-on hours. The chat summary goes to stdout;
  * progress goes to stderr. Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
@@ -29,10 +29,12 @@ import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
 import { collect } from './lib/collect.mjs';
 import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.mjs';
+import { pushesReader } from './lib/github-pushes.mjs';
 import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
+import { volumeReader } from './lib/github-volume.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
 import { runInstaller } from './install-hook.mjs';
-import { readPrs, readRevertCommits } from './lib/store.mjs';
+import { PUSHES_FILE, readPrs, readRecords, readRevertCommits } from './lib/store.mjs';
 import { projectsDir, readArchonTranscripts, readTranscriptActivity } from './lib/transcripts.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline] | install-hook [--check | --dry-run] [--root <dir>]...';
@@ -82,7 +84,7 @@ export function main(
     log(`Searching GitHub for PRs merged since the last run (baseline ${config.baseline}), one month at a time...`);
     const gh = withBackoff(run, { log });
     const login = currentLogin(gh);
-    const { github, reverts } = collect({
+    const { github, reverts, pushes } = collect({
       dir,
       readers: [
         githubReader({
@@ -95,10 +97,16 @@ export function main(
           // Quality detail for each new PR, read before its month is saved.
           enrich: (prs, readerGh) => addQuality({ prs, stored: [], run: readerGh, log }),
         }),
+        // Volume for every stored PR that lacks it, including those stored before volume existed.
+        volumeReader({ dir, config, run: gh, log }),
         revertCommitsReader({ config, todayDate, run: gh, login, log }),
+        pushesReader({ config, nowMs, run: gh, log }),
       ],
     });
-    log(`Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored.`);
+    log(
+      `Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored. ` +
+        `${pushes.saved} new direct pushes; ${pushes.stored} stored.`,
+    );
   }
 
   log('Reading Archon runs and Claude Code sessions...');
@@ -109,6 +117,7 @@ export function main(
   const model = analyze({
     prs: readPrs(dir),
     commits: readRevertCommits(dir),
+    pushes: readRecords(dir, PUSHES_FILE),
     config,
     todayDate,
     archonRuns,

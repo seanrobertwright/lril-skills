@@ -16,14 +16,20 @@
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
  *                channel, inferredFrom, confidence, launchedFrom, humanTouchUps,
- *                revertedBy, followUps, reviewRounds, failedChecks }],            // newest first
+ *                revertedBy, followUps, reviewRounds, failedChecks,
+ *                volume: { commits, additions, deletions, files, excludedFiles } | null }],  // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
+ *     lineCounts: { exclude: [glob], measuredPrs },   // the globs in effect; PRs with a volume
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
+ *     pushes: { total, weeks, repos, recent, dropped },   // direct pushes, see pushes.mjs
  *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
  *   }
  *
- * Quality signals and their rates are defined in quality.mjs. Hands-on hours, leverage and cost
- * are defined in effort.mjs; `sessions` is the transcript reader's readTranscriptActivity output.
+ * Quality signals and their rates are defined in quality.mjs. Volume, with files matching the
+ * config's `lineCountExclude` globs left out of line and file counts, is defined in volume.mjs.
+ * Direct pushes (`pushes` in, unreviewed shipping) feed only `pushes` out and no PR metric.
+ * Hands-on hours, leverage and cost are defined in effort.mjs; `sessions` is the transcript
+ * reader's readTranscriptActivity output.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
@@ -48,7 +54,10 @@ import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekR
 import { archonWorktreeRepo } from './archon.mjs';
 import { effortOf } from './effort.mjs';
 import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
+import { DEFAULT_LINE_COUNT_EXCLUDE } from './globs.mjs';
+import { directPushes } from './pushes.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
+import { volumeCounter } from './volume.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -295,6 +304,7 @@ function linkage(closingIssues, mergedMs) {
 export function analyze({
   prs,
   commits = [],
+  pushes = [],
   config,
   todayDate,
   archonRuns = [],
@@ -304,6 +314,9 @@ export function analyze({
 }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
+  // The config loader fills in the default list; a hand-built config may leave it out.
+  const lineCountExclude = config.lineCountExclude ?? DEFAULT_LINE_COUNT_EXCLUDE;
+  const volumeOf = volumeCounter(lineCountExclude);
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
   const counted = [];
@@ -340,6 +353,7 @@ export function analyze({
       prTimeHours: hoursBetween(created, merged),
       channel: channelOf(pr),
       quality: pr.quality ?? null,
+      volume: volumeOf(pr),
       ...linkage(pr.closingIssues, merged),
       ...(stampedChannel(pr) ?? inferChannel(pr, matchedRuns, evidence)),
     });
@@ -381,6 +395,11 @@ export function analyze({
           };
         });
 
+  const mergeCommits = new Set(
+    counted.map((pr) => String(pr.quality?.mergeCommit ?? '').toLowerCase()).filter(Boolean),
+  );
+  const pushBucket = directPushes({ pushes, config, mergeCommits, range: { from, to: todayDate }, weeks });
+
   const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
 
   return {
@@ -404,7 +423,9 @@ export function analyze({
       matchRate: archonMatchRate(archonProblem === null ? archonRuns : [], matchedIds, config, todayDate),
     },
     prs: rows,
+    lineCounts: { exclude: lineCountExclude, measuredPrs: rows.filter((pr) => pr.volume !== null).length },
     quality: qualityRates(rows, weeks),
+    pushes: pushBucket,
     effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
   };
 }

@@ -15,7 +15,7 @@
 
 import { addDays } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
-import { ghRunner, SEARCH_CAP } from './github.mjs';
+import { ghRunner, graphql, SEARCH_CAP } from './github.mjs';
 import { REVERT_COMMITS_FILE } from './store.mjs';
 
 const FILES = 100;
@@ -72,11 +72,7 @@ function toQuality(pull) {
 /** Fetch one PR's quality detail. Throws when GitHub has no such PR or the call fails. */
 export function fetchQuality(pr, run = ghRunner) {
   const [owner, name] = pr.repo.split('/');
-  const body = JSON.parse(
-    run(['api', 'graphql', '-f', `query=${QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]),
-  );
-  if (body.errors?.length) throw new Error(body.errors.map((e) => e.message).join('; '));
-  const pull = body.data?.repository?.pullRequest;
+  const pull = graphql(run, QUERY, { owner, name, number: pr.number })?.repository?.pullRequest;
   if (!pull) throw new Error('GitHub returned no pull request');
   return toQuality(pull);
 }

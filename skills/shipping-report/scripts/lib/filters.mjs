@@ -19,9 +19,14 @@ export function isForkSync(pr) {
   return sameRepo(pr.headRepo, pr.repo) || (pr.baseParent != null && sameRepo(pr.headRepo, pr.baseParent));
 }
 
+/** True when `repo` (`owner/name`) is on the config's exclude list. */
+export function isExcludedRepo(repo, config) {
+  return config.exclude.includes(String(repo).toLowerCase());
+}
+
 /** The reason a PR is left out of every metric, or null when it counts. */
 export function exclusionReason(pr, config) {
-  if (config.exclude.includes(pr.repo.toLowerCase())) return 'excluded repo';
+  if (isExcludedRepo(pr.repo, config)) return 'excluded repo';
   if (isForkSync(pr)) return 'fork sync';
   return null;
 }

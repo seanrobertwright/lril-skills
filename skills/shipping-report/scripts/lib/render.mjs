@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 import { CHANNELS, Confidence } from './analyze.mjs';
 import { ARCHON_COST_KEYS } from './effort.mjs';
 import { RATE_FIELDS } from './quality.mjs';
+import { isCount } from './volume.mjs';
 
 export const TABLE_LIMIT = 100;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -95,6 +96,12 @@ export function formatPerPr(value) {
 
 const RATE_FORMATS = { percent: formatPercent, perPr: formatPerPr };
 
+/** A count with thousands separators, signed with `sign` (`+`, `−` or none), or a dash for none. */
+export function formatCount(n, sign = '') {
+  if (n === null || n === undefined) return '—';
+  return `${sign}${n.toLocaleString('en-US')}`;
+}
+
 /** Merged PRs per hands-on hour to two decimal places, or a dash when there were no hours. */
 export function formatPerHour(value) {
   if (value === null || value === undefined) return '—';
@@ -156,8 +163,35 @@ function qualityProblems(quality) {
   return problems;
 }
 
-const isCount = (v) => Number.isFinite(v) && v >= 0;
-const isCountOrNull = (v) => v === null || isCount(v);
+
+/** Problems with the optional direct-push bucket (see pushes.mjs). */
+function pushProblems(pushes) {
+  if (pushes === undefined) return [];
+  if (!pushes || typeof pushes !== 'object') return ['pushes: must be an object'];
+  const problems = [];
+  if (!isCount(pushes.total)) problems.push('pushes.total: must be a non-negative integer');
+  if (!Array.isArray(pushes.weeks) || pushes.weeks.some((w) => typeof w?.week !== 'string' || !isCount(w.pushes))) {
+    problems.push('pushes.weeks: must be a list of { week, pushes }');
+  }
+  if (!Array.isArray(pushes.repos) || pushes.repos.some((r) => typeof r?.repo !== 'string' || !isCount(r.pushes))) {
+    problems.push('pushes.repos: must be a list of { repo, pushes }');
+  }
+  if (!Array.isArray(pushes.recent)) problems.push('pushes.recent: must be a list');
+  return problems;
+}
+
+/** Problems with the optional line-count settings. */
+function lineCountProblems(lineCounts) {
+  if (lineCounts === undefined) return [];
+  if (!lineCounts || !Array.isArray(lineCounts.exclude) || !isCount(lineCounts.measuredPrs)) {
+    return ['lineCounts: needs an exclude list and a non-negative integer measuredPrs'];
+  }
+  return [];
+}
+
+/** A non-negative number, integer or not (hours, tokens, dollars). */
+const isNonNegative = (v) => Number.isFinite(v) && v >= 0;
+const isNonNegativeOrNull = (v) => v === null || isNonNegative(v);
 
 /** Problems with the effort section (see effort.mjs). An absent section is allowed. */
 function effortProblems(effort) {
@@ -165,14 +199,14 @@ function effortProblems(effort) {
   if (!effort || typeof effort !== 'object') return ['effort: must be an object'];
   const problems = [];
   for (const key of ['gapMinutes', 'handsOnHours', 'sessions']) {
-    if (!isCount(effort[key])) problems.push(`effort.${key}: must be a non-negative number`);
+    if (!isNonNegative(effort[key])) problems.push(`effort.${key}: must be a non-negative number`);
   }
   const rowProblems = (r, where) => {
     if (!r || typeof r !== 'object') return [`${where}: must be an object`];
     const out = [];
     if (!Number.isInteger(r.merged) || r.merged < 0) out.push(`${where}.merged: must be a non-negative integer`);
     for (const key of ['prsPerHandsOnHour', 'tokens', 'tokensPerPr']) {
-      if (!isCountOrNull(r[key])) out.push(`${where}.${key}: must be null or a non-negative number`);
+      if (!isNonNegativeOrNull(r[key])) out.push(`${where}.${key}: must be null or a non-negative number`);
     }
     return out;
   };
@@ -183,7 +217,7 @@ function effortProblems(effort) {
   if (!a || typeof a !== 'object' || typeof a.available !== 'boolean') problems.push('effort.archon: needs available');
   else
     for (const key of ARCHON_COST_KEYS) {
-      if (!isCountOrNull(a[key])) problems.push(`effort.archon.${key}: must be null or a non-negative number`);
+      if (!isNonNegativeOrNull(a[key])) problems.push(`effort.archon.${key}: must be null or a non-negative number`);
     }
   return problems;
 }
@@ -218,6 +252,8 @@ export function validateModel(model) {
   }
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
   problems.push(...qualityProblems(model.quality));
+  problems.push(...pushProblems(model.pushes));
+  problems.push(...lineCountProblems(model.lineCounts));
   problems.push(...effortProblems(model.effort));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
   return model;
@@ -395,6 +431,7 @@ a { color: var(--bar); }
 ${CHANNEL_CSS}
 .tag { color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .tag.warn { color: #b35900; border-color: #b35900; }
+code { font-size: 12px; }
 `;
 
 function link(url, text) {
@@ -425,7 +462,53 @@ function channelNote(pr) {
 
 function prRow(pr) {
   const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(channelNote(pr))})</span>`;
-  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
+  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td>${volumeCells(pr.volume)}</tr>`;
+}
+
+/** Commits, lines added, lines deleted and files changed, or dashes for a PR with no volume. */
+function volumeCells(volume) {
+  const v = volume ?? {};
+  return [formatCount(v.commits), formatCount(v.additions, '+'), formatCount(v.deletions, '−'), formatCount(v.files)]
+    .map((text) => `<td class="n">${esc(text)}</td>`)
+    .join('');
+}
+
+/** What the volume columns leave out, or nothing for a model without line-count settings. */
+function lineCountNote(lineCounts, prCount) {
+  if (!lineCounts) return '';
+  const globs = lineCounts.exclude.map((g) => `<code>${esc(g)}</code>`).join(', ');
+  const left = globs ? `Lines and files changed leave out files matching ${globs}.` : 'No files are left out of line counts.';
+  return `<p class="note">Volume is supporting detail, not a measure of value. ${left} Volume was read for ${esc(lineCounts.measuredPrs)} of ${esc(prCount)} PRs.</p>`;
+}
+
+/** The unreviewed-shipping section: direct pushes, apart from every PR number. */
+function pushSection(pushes) {
+  if (!pushes) return '';
+  const intro =
+    '<p class="note">Commits pushed straight to the default branch of a repo you own, with no pull request. They are not counted in any PR number above.</p>';
+  if (pushes.total === 0) return `<h2>Unreviewed shipping</h2>\n${intro}<p class="note">No direct pushes to a default branch in this range.</p>`;
+  const chart = barChartSvg({
+    weeks: pushes.weeks,
+    pick: (w) => w.pushes,
+    label: 'Direct pushes per week',
+    describe: (w) => `Week of ${w.start} (${w.week}): ${w.pushes} direct pushes`,
+  });
+  const repoRows = pushes.repos.map((r) => `<tr><td>${esc(r.repo)}</td><td class="n">${esc(r.pushes)}</td></tr>`).join('');
+  const shown = pushes.recent.slice(0, TABLE_LIMIT);
+  const pushRows = shown
+    .map((p) => `<tr><td>${esc(p.date)}</td><td>${esc(p.repo)}</td><td>${link(p.url, p.title)}</td></tr>`)
+    .join('');
+  const count = shown.length < pushes.recent.length ? `The ${esc(shown.length)} most recent of ${esc(pushes.recent.length)}.` : `All ${esc(pushes.recent.length)}.`;
+  return `<h2>Unreviewed shipping</h2>
+${intro}
+<div class="tiles"><div class="tile"><div class="k">Direct pushes</div><div class="v">${esc(pushes.total)}</div></div></div>
+${chart}
+<table><thead><tr><th scope="col">Repo</th><th scope="col">Direct pushes</th></tr></thead><tbody>${repoRows}</tbody></table>
+<details>
+<summary>Direct pushes</summary>
+<p class="note">${count}</p>
+<table><thead><tr><th scope="col">Committed</th><th scope="col">Repo</th><th scope="col">Commit</th></tr></thead><tbody>${pushRows}</tbody></table>
+</details>`;
 }
 
 function rateCells(r, merged = r.merged) {
@@ -572,8 +655,10 @@ ${qualitySection(model.quality, totals)}
 ${effortSection(model.effort)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
-<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
+<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th><th scope="col">Commits</th><th scope="col">Lines added</th><th scope="col">Lines deleted</th><th scope="col">Files changed</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
+${lineCountNote(model.lineCounts, prs.length)}
 <p class="note">${dropped ? `Left out of every number: ${esc(dropped)}.` : 'Nothing was left out.'}</p>
+${pushSection(model.pushes)}
 </main>
 </body>
 </html>
@@ -634,6 +719,12 @@ export function renderMarkdown(model, htmlPath) {
   }
   if (model.effort) lines.push(...effortLines(model.effort));
   if (dropped.length) lines.push(`- Left out: ${dropped.map(([why, n]) => `${n} ${why}`).join(', ')}`);
+  if (model.pushes) {
+    const repos = model.pushes.repos.length;
+    lines.push(
+      `- Unreviewed shipping (direct pushes to a default branch, in no PR number): **${model.pushes.total}** commits in ${repos} ${repos === 1 ? 'repo' : 'repos'}`,
+    );
+  }
   const recent = weeks.slice(-8).reverse();
   if (recent.length) {
     lines.push(
