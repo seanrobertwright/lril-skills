@@ -270,3 +270,43 @@ describe('GitHub rate limits', () => {
       assert.deepEqual(waits, []);
     }));
 });
+
+describe('collect with several sources', () => {
+  /** A fake reader that serves `items` newer than its cursor, recording the cursor it was given. */
+  function fakeReader(source, file, items) {
+    const seen = [];
+    return {
+      seen,
+      reader: {
+        source,
+        file,
+        read({ cursor, has, save }) {
+          seen.push(cursor);
+          const since = cursor?.through ?? 0;
+          const fresh = items.filter((it) => it.at > since && !has(it.id));
+          save(fresh, { through: Math.max(since, ...items.map((it) => it.at)) });
+        },
+      },
+    };
+  }
+
+  it('keeps one cursor per source, and each source stores its own records', () =>
+    withStore((dir) => {
+      const archonItems = [{ id: 'run-1', at: 1 }];
+      const transcriptItems = [{ id: 'session-a', at: 5 }];
+      const archon = fakeReader('archon', 'archon-runs.jsonl', archonItems);
+      const transcripts = fakeReader('transcripts', 'transcripts.jsonl', transcriptItems);
+
+      const first = collect({ dir, readers: [archon.reader, transcripts.reader] });
+      assert.deepEqual(first, { archon: { saved: 1, stored: 1 }, transcripts: { saved: 1, stored: 1 } });
+
+      archonItems.push({ id: 'run-2', at: 2 });
+      const second = collect({ dir, readers: [archon.reader, transcripts.reader] });
+      assert.deepEqual(archon.seen, [null, { through: 1 }]);
+      assert.deepEqual(transcripts.seen, [null, { through: 5 }]);
+      assert.deepEqual(second, { archon: { saved: 1, stored: 2 }, transcripts: { saved: 0, stored: 1 } });
+      assert.deepEqual(readCursors(dir), { archon: { through: 2 }, transcripts: { through: 5 } });
+      assert.equal(fs.readFileSync(path.join(dir, 'archon-runs.jsonl'), 'utf8').trim().split('\n').length, 2);
+      assert.equal(fs.readFileSync(path.join(dir, 'transcripts.jsonl'), 'utf8').trim().split('\n').length, 1);
+    }));
+});
