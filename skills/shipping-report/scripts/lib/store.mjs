@@ -60,10 +60,6 @@ export function readPrs(dir) {
   return readRecords(dir, PRS_FILE);
 }
 
-export function savePrs(dir, prs) {
-  return saveRecords(dir, PRS_FILE, prs);
-}
-
 /** Every source's cursor, as `{ [source]: cursor }`. */
 export function readCursors(dir) {
   const file = path.join(dir, CURSORS_FILE);
