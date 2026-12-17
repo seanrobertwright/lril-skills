@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * shipping-report: collect merged PRs from GitHub, store them, analyze them, and write a dashboard.
+ * shipping-report: collect merged PRs from GitHub (with the quality detail of any PR not fetched
+ * before), store them, analyze them, and write a dashboard.
  *
  *     node shipping-report.mjs             fetch from GitHub, then report
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
@@ -18,6 +19,7 @@ import { analyze } from './lib/analyze.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
 import { fetchMergedPrs } from './lib/github.mjs';
+import { addQuality } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
 import { readPrs, savePrs } from './lib/store.mjs';
 
@@ -43,8 +45,9 @@ export function main(argv, { env = process.env, run, nowMs = Date.now(), log = (
   if (!opts.offline) {
     log(`Searching GitHub for merged PRs from ${config.baseline} to ${todayDate}, one month at a time...`);
     const fetched = fetchMergedPrs({ config, todayDate, ...(run ? { run } : {}) });
-    savePrs(dir, fetched.prs);
     log(`Found ${fetched.prs.length} PRs across ${fetched.queries.length} date ranges.`);
+    const prs = addQuality({ prs: fetched.prs, stored: readPrs(dir), log, ...(run ? { run } : {}) });
+    savePrs(dir, prs);
   }
 
   const model = analyze({ prs: readPrs(dir), config, todayDate });
