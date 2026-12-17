@@ -1,6 +1,8 @@
 /**
- * The transcript reader: Claude Code session files (`<projects>/<folder>/<session>.jsonl`) that
- * ran in an Archon worktree, with the git branches they were on.
+ * The transcript readers over Claude Code session files (`<projects>/<folder>/<session>.jsonl`).
+ *
+ * readArchonTranscripts: the sessions that ran in an Archon worktree, with the git branches they
+ * were on, to infer channels.
  *
  *   [{ file, cwd, branches }]   // branches in first-seen order, no repeats
  *
@@ -8,6 +10,18 @@
  * folder to learn its `cwd` and skips the whole folder unless that is an Archon worktree path.
  * Session files can be large, so only the first HEAD_BYTES of each are read; the cwd and branch
  * are written on every entry, and a worktree's branch is fixed when Archon creates it.
+ *
+ * readTranscriptActivity: every session with the times of its interactive entries, to measure
+ * hands-on hours.
+ *
+ *   [{ file, cwd, timestamps }]   // timestamps oldest first, as written in the file
+ *
+ * An interactive entry is a `user` or `assistant` entry that is not on a sidechain (a subagent)
+ * and was not written through the SDK (`entrypoint` starting `sdk`, as Archon runs and `claude -p`
+ * are). Entries with no `entrypoint`, from older Claude Code versions, count as interactive.
+ * Timestamps the date helper cannot parse are left out. Every session is returned, Archon
+ * worktrees included: the analyzer decides which count. Session files are read whole, in chunks,
+ * because hands-on time needs every entry.
  */
 
 import fs from 'node:fs';
@@ -15,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { archonWorktreeRepo } from './archon.mjs';
+import { parseTimestamp } from './dates.mjs';
 
 export const HEAD_BYTES = 256 * 1024;
 
@@ -86,6 +101,74 @@ export function readArchonTranscripts(projects = projectsDir()) {
       if (folderIsArchonWorktree === null) folderIsArchonWorktree = archonWorktreeRepo(session.cwd) !== null;
       if (!folderIsArchonWorktree) break;
       found.push(session);
+    }
+  }
+  return found;
+}
+
+const CHUNK_BYTES = 1024 * 1024;
+
+/** Call `onLine` with each line of `file`, reading it in chunks so large sessions fit in memory. */
+function eachLine(file, onLine) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(CHUNK_BYTES);
+    let rest = Buffer.alloc(0);
+    let bytes;
+    while ((bytes = fs.readSync(fd, buffer, 0, CHUNK_BYTES, null)) > 0) {
+      let data = Buffer.concat([rest, buffer.subarray(0, bytes)]);
+      let start = 0;
+      let nl;
+      while ((nl = data.indexOf(10, start)) !== -1) {
+        onLine(data.toString('utf8', start, nl));
+        start = nl + 1;
+      }
+      rest = Buffer.from(data.subarray(start));
+      data = null;
+    }
+    if (rest.length) onLine(rest.toString('utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+const INTERACTIVE_TYPES = new Set(['user', 'assistant']);
+
+function isInteractive(entry) {
+  if (!INTERACTIVE_TYPES.has(entry.type) || entry.isSidechain === true) return false;
+  return !(typeof entry.entrypoint === 'string' && entry.entrypoint.startsWith('sdk'));
+}
+
+function readActivity(file) {
+  let cwd = null;
+  const times = [];
+  eachLine(file, (line) => {
+    // Only entries carry a timestamp; skip the rest without parsing them.
+    if (!line.includes('"timestamp"')) return;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!entry || typeof entry !== 'object') return;
+    if (cwd === null && typeof entry.cwd === 'string' && entry.cwd !== '') cwd = entry.cwd;
+    if (!isInteractive(entry)) return;
+    const ms = parseTimestamp(entry.timestamp);
+    if (ms !== null) times.push({ ms, at: entry.timestamp });
+  });
+  times.sort((a, b) => a.ms - b.ms);
+  return { file, cwd, timestamps: times.map((t) => t.at) };
+}
+
+/** Every session under `projects` with its interactive timestamps. A missing folder gives none. */
+export function readTranscriptActivity(projects = projectsDir()) {
+  const found = [];
+  for (const folder of listDir(projects)) {
+    if (!folder.isDirectory()) continue;
+    const dir = path.join(projects, folder.name);
+    for (const f of listDir(dir)) {
+      if (f.isFile() && f.name.endsWith('.jsonl')) found.push(readActivity(path.join(dir, f.name)));
     }
   }
   return found;
