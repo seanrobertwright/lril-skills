@@ -101,12 +101,14 @@ describe('renderHtml', () => {
     assert.ok(!html.includes('<rect class="bar ch-cloud"'));
     assert.ok(!html.includes('<span class="sw ch-cloud">'));
     assert.match(html, /<ul class="legend">.*archon.*local \(terminal or Quay\).*<\/ul>/s);
-    assert.match(html, /<th scope="col">archon<\/th><th scope="col">local<\/th>/);
+    assert.match(html, /<th scope="col">archon<\/th><th scope="col">local \(terminal or Quay\)<\/th>/);
   });
 
   it('labels each PR with its channel and that the channel is inferred', () => {
     const html = renderHtml(model([prRow()]));
     assert.ok(html.includes('<td>archon <span class="note">(inferred from archon run)</span></td>'));
+    const local = renderHtml(model([prRow({ channel: 'local', inferredFrom: 'no other signal' })]));
+    assert.ok(local.includes('<td>local (terminal or Quay) <span class="note">(inferred from no other signal)</span></td>'));
   });
 
   it('shows the Archon match rate per repo, escaping repo names', () => {

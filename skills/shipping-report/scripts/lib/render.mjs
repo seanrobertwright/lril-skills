@@ -35,23 +35,23 @@ export function safeHref(url) {
   return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
 }
 
-/** How each channel reads on the dashboard. `local` is inferred terminal-or-Quay work. */
-export const CHANNEL_LABELS = {
-  factory: 'factory',
-  archon: 'archon',
-  cloud: 'cloud',
-  quay: 'quay',
-  terminal: 'terminal',
-  local: 'local (terminal or Quay)',
+/**
+ * How each channel reads on the dashboard: its label and its colour. Every label on the page comes
+ * from here. `local` is inferred terminal-or-Quay work.
+ */
+const CHANNEL_STYLE = {
+  factory: { label: 'factory', color: '#8250df' },
+  archon: { label: 'archon', color: '#2f6fdb' },
+  cloud: { label: 'cloud', color: '#1a7f37' },
+  quay: { label: 'quay', color: '#bf8700' },
+  terminal: { label: 'terminal', color: '#cf222e' },
+  local: { label: 'local (terminal or Quay)', color: '#8c959f' },
 };
-const CHANNEL_COLORS = {
-  factory: '#8250df',
-  archon: '#2f6fdb',
-  cloud: '#1a7f37',
-  quay: '#bf8700',
-  terminal: '#cf222e',
-  local: '#8c959f',
-};
+
+/** The dashboard label for a channel, or the raw key for one the table doesn't know. */
+function channelLabel(channel) {
+  return Object.hasOwn(CHANNEL_STYLE, channel) ? CHANNEL_STYLE[channel].label : String(channel ?? '');
+}
 
 export function formatPercent(rate) {
   return rate === null || rate === undefined ? '—' : `${Math.round(rate * 100)}%`;
@@ -98,17 +98,21 @@ function niceMax(value) {
   return 10 * pow;
 }
 
-/** A bar chart over the weekly series. `pick(week)` gives the bar value (null for no bar). */
-export function barChartSvg({ weeks, pick, label, describe, format = String }) {
+/**
+ * The frame every weekly chart shares: grid lines with value ticks, month labels and the x axis.
+ * `bars(week, i, { x, barW, baseline, scale })` returns the SVG for one week's bars, where
+ * `baseline` is the y of the x axis and `scale(v)` is the height in pixels of a bar worth `v`.
+ */
+function weeklyChartSvg({ weeks, max, label, format = String, bars }) {
   const width = 960;
   const height = 240;
   const pad = { top: 16, right: 12, bottom: 36, left: 48 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
-  const values = weeks.map(pick);
-  const max = niceMax(Math.max(0, ...values.filter((v) => v !== null)));
+  const baseline = pad.top + plotH;
   const slot = weeks.length ? plotW / weeks.length : plotW;
   const barW = Math.max(1, slot * 0.8);
+  const scale = (v) => (plotH * v) / max;
   const out = [];
 
   out.push(
@@ -116,20 +120,14 @@ export function barChartSvg({ weeks, pick, label, describe, format = String }) {
   );
   for (let i = 0; i <= 4; i += 1) {
     const v = (max * i) / 4;
-    const y = pad.top + plotH - (plotH * i) / 4;
+    const y = baseline - (plotH * i) / 4;
     out.push(`<line class="grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/>`);
     out.push(`<text class="tick" x="${pad.left - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end">${esc(format(v))}</text>`);
   }
   let lastMonth = null;
   weeks.forEach((w, i) => {
     const x = pad.left + i * slot + (slot - barW) / 2;
-    const v = values[i];
-    if (v !== null && v > 0) {
-      const h = (plotH * v) / max;
-      out.push(
-        `<rect class="bar" x="${x.toFixed(1)}" y="${(pad.top + plotH - h).toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(describe(w))}</title></rect>`,
-      );
-    }
+    out.push(bars(w, i, { x, barW, baseline, scale }));
     const month = w.start.slice(0, 7);
     if (month !== lastMonth) {
       lastMonth = month;
@@ -138,9 +136,31 @@ export function barChartSvg({ weeks, pick, label, describe, format = String }) {
       out.push(`<text class="tick" x="${(pad.left + i * slot).toFixed(1)}" y="${height - pad.bottom + 18}">${esc(text)}</text>`);
     }
   });
-  out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${pad.top + plotH}" y2="${pad.top + plotH}"/>`);
+  out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${baseline}" y2="${baseline}"/>`);
   out.push('</svg>');
   return out.join('');
+}
+
+function barRect({ cls, x, y, barW, h, title }) {
+  return `<rect class="${cls}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(title)}</title></rect>`;
+}
+
+/** A bar chart over the weekly series. `pick(week)` gives the bar value (null for no bar). */
+export function barChartSvg({ weeks, pick, label, describe, format = String }) {
+  const values = weeks.map(pick);
+  const max = niceMax(Math.max(0, ...values.filter((v) => v !== null)));
+  return weeklyChartSvg({
+    weeks,
+    max,
+    label,
+    format,
+    bars: (w, i, { x, barW, baseline, scale }) => {
+      const v = values[i];
+      if (v === null || v <= 0) return '';
+      const h = scale(v);
+      return barRect({ cls: 'bar', x, y: baseline - h, barW, h, title: describe(w) });
+    },
+  });
 }
 
 /** Channels with at least one PR in the range, highest priority first. */
@@ -150,52 +170,29 @@ function channelsPresent(model) {
 
 /** A stacked bar chart: one bar per week, one segment per channel in `channels`. */
 export function channelChartSvg({ weeks, channels, label }) {
-  const width = 960;
-  const height = 240;
-  const pad = { top: 16, right: 12, bottom: 36, left: 48 };
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
   const max = niceMax(Math.max(0, ...weeks.map((w) => w.merged)));
-  const slot = weeks.length ? plotW / weeks.length : plotW;
-  const barW = Math.max(1, slot * 0.8);
-  const out = [];
-
-  out.push(
-    `<svg class="chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(label)}" xmlns="http://www.w3.org/2000/svg">`,
-  );
-  for (let i = 0; i <= 4; i += 1) {
-    const y = pad.top + plotH - (plotH * i) / 4;
-    out.push(`<line class="grid" x1="${pad.left}" x2="${width - pad.right}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}"/>`);
-    out.push(`<text class="tick" x="${pad.left - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end">${esc(String((max * i) / 4))}</text>`);
-  }
-  let lastMonth = null;
-  weeks.forEach((w, i) => {
-    const x = pad.left + i * slot + (slot - barW) / 2;
-    let base = pad.top + plotH;
-    for (const channel of channels) {
-      const n = w.byChannel?.[channel] ?? 0;
-      if (n <= 0) continue;
-      const h = (plotH * n) / max;
-      base -= h;
-      out.push(
-        `<rect class="bar ch-${channel}" x="${x.toFixed(1)}" y="${base.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${esc(`Week of ${w.start} (${w.week}): ${n} ${CHANNEL_LABELS[channel]}`)}</title></rect>`,
-      );
-    }
-    const month = w.start.slice(0, 7);
-    if (month !== lastMonth) {
-      lastMonth = month;
-      const m = Number(w.start.slice(5, 7));
-      const text = m === 1 || i === 0 ? `${MONTHS[m - 1]} ${w.start.slice(0, 4)}` : MONTHS[m - 1];
-      out.push(`<text class="tick" x="${(pad.left + i * slot).toFixed(1)}" y="${height - pad.bottom + 18}">${esc(text)}</text>`);
-    }
+  return weeklyChartSvg({
+    weeks,
+    max,
+    label,
+    bars: (w, _i, { x, barW, baseline, scale }) => {
+      let base = baseline;
+      const out = [];
+      for (const channel of channels) {
+        const n = w.byChannel?.[channel] ?? 0;
+        if (n <= 0) continue;
+        const h = scale(n);
+        base -= h;
+        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)}`;
+        out.push(barRect({ cls: `bar ch-${channel}`, x, y: base, barW, h, title }));
+      }
+      return out.join('');
+    },
   });
-  out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${pad.top + plotH}" y2="${pad.top + plotH}"/>`);
-  out.push('</svg>');
-  return out.join('');
 }
 
 function legend(channels) {
-  const items = channels.map((c) => `<li><span class="sw ch-${c}"></span>${esc(CHANNEL_LABELS[c])}</li>`);
+  const items = channels.map((c) => `<li><span class="sw ch-${c}"></span>${esc(channelLabel(c))}</li>`);
   return `<ul class="legend">${items.join('')}</ul>`;
 }
 
@@ -218,8 +215,8 @@ function matchRateSection(archon) {
   );
 }
 
-const CHANNEL_CSS = Object.entries(CHANNEL_COLORS)
-  .map(([c, color]) => `.chart .ch-${c}, .legend .ch-${c} { fill: ${color}; background: ${color}; }`)
+const CHANNEL_CSS = Object.entries(CHANNEL_STYLE)
+  .map(([c, { color }]) => `.chart .ch-${c}, .legend .ch-${c} { fill: ${color}; background: ${color}; }`)
   .join('\n');
 
 const CSS = `
@@ -253,7 +250,7 @@ ${CHANNEL_CSS}
 function prRow(pr) {
   const href = safeHref(pr.url);
   const title = href ? `<a href="${esc(href)}" rel="noopener noreferrer">${esc(pr.title)}</a>` : esc(pr.title);
-  const channel = `${esc(pr.channel)} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
+  const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
   return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${title}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td></tr>`;
 }
 
@@ -282,7 +279,7 @@ export function renderHtml(model) {
   });
   const channels = channelsPresent(model);
   const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel' });
-  const channelHeads = channels.map((c) => `<th scope="col">${esc(c)}</th>`).join('');
+  const channelHeads = channels.map((c) => `<th scope="col">${esc(channelLabel(c))}</th>`).join('');
   const weekRows = [...weeks]
     .reverse()
     .map(
@@ -348,7 +345,7 @@ export function renderMarkdown(model, htmlPath) {
     `- Merged PRs: **${totals.mergedPrs}** over ${weeks.length} weeks (${avg} a week on average)`,
     `- Median PR time, opened to merged: **${formatHours(totals.medianPrTimeHours)}**`,
   ];
-  const split = channelsPresent(model).map((c) => `${CHANNEL_LABELS[c]} ${totals.byChannel[c]}`);
+  const split = channelsPresent(model).map((c) => `${channelLabel(c)} ${totals.byChannel[c]}`);
   if (split.length) lines.push(`- By channel (inferred): ${split.join(', ')}`);
   const { archon } = model;
   if (!archon.available) lines.push(`- Archon runs not read: ${archon.problem}`);
