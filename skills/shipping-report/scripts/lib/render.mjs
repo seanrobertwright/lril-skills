@@ -280,7 +280,7 @@ export function validateModel(model) {
   problems.push(...effortProblems(model.effort));
   problems.push(...comparisonProblems(model.comparison));
   const f = model.factory;
-  if (f !== undefined && (!f || typeof f.configured !== 'boolean' || !isCountOrNull(f.runs) || !isCount(f.mergedPrs) || !isCount(f.stampedPrs))) {
+  if (f !== undefined && (!f || typeof f.configured !== 'boolean' || !(f.runs === null || isCount(f.runs)) || !isCount(f.mergedPrs) || !isCount(f.stampedPrs))) {
     problems.push('factory: needs configured, runs, mergedPrs and stampedPrs');
   }
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
