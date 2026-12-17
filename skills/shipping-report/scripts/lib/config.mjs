@@ -1,9 +1,10 @@
 /**
  * The shipping-report config: `config.json` in the data folder (`~/.productivity/` by default).
  * Created with defaults on first run, and parsed at the boundary: an unknown key, an empty
- * string, a malformed date, an unknown time zone, a malformed repo name, or a malformed optional
- * `factory` matcher or `sweepRoots` list (read by the stamp hook and installer) stops the run with a
- * message naming the key and the problem.
+ * string, a malformed date, an unknown time zone, a malformed repo name, an invalid glob in the
+ * optional `lineCountExclude` list, or a malformed optional `factory` matcher or `sweepRoots` list
+ * (read by the stamp hook and installer) stops the run with a message naming the key and the
+ * problem. A config without `lineCountExclude` gets the default list (see globs.mjs).
  */
 
 import fs from 'node:fs';
@@ -11,13 +12,15 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { isDate, isTimeZone, systemTimeZone } from './dates.mjs';
+import { compileGlob, DEFAULT_LINE_COUNT_EXCLUDE, GlobError } from './globs.mjs';
 
 export const CONFIG_FILE = 'config.json';
 export const DEFAULT_BASELINE = '2026-01-01';
 const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const KEYS = ['baseline', 'exclude', 'timeZone'];
-// Optional keys read by the stamp hook (factory) and the hook installer (sweepRoots).
-const OPTIONAL_KEYS = ['factory', 'sweepRoots'];
+// Optional keys read by the stamp hook (factory), the hook installer (sweepRoots) and the analyzer
+// (lineCountExclude, which defaults to DEFAULT_LINE_COUNT_EXCLUDE).
+const OPTIONAL_KEYS = ['factory', 'sweepRoots', 'lineCountExclude'];
 const FACTORY_KEYS = ['workflows', 'packs'];
 
 export class ConfigError extends Error {
@@ -104,11 +107,28 @@ export function parseConfig(raw, file) {
 
   if (Object.hasOwn(raw, 'sweepRoots')) checkStringList(raw.sweepRoots, 'sweepRoots', 'folder paths', problems);
 
+  if (Object.hasOwn(raw, 'lineCountExclude')) {
+    const v = raw.lineCountExclude;
+    checkStringList(v, 'lineCountExclude', 'path globs', problems);
+    if (Array.isArray(v)) {
+      v.forEach((glob, i) => {
+        if (typeof glob !== 'string' || glob.trim() === '') return;
+        try {
+          compileGlob(glob);
+        } catch (err) {
+          if (!(err instanceof GlobError)) throw err;
+          problems.push(`lineCountExclude[${i}]: "${glob}" is not a valid glob (${err.message})`);
+        }
+      });
+    }
+  }
+
   if (problems.length) throw new ConfigError(problems, file);
   const config = {
     baseline: raw.baseline,
     timeZone: raw.timeZone,
     exclude: raw.exclude.map((r) => r.toLowerCase()),
+    lineCountExclude: Object.hasOwn(raw, 'lineCountExclude') ? raw.lineCountExclude : [...DEFAULT_LINE_COUNT_EXCLUDE],
   };
   if (Object.hasOwn(raw, 'factory')) config.factory = raw.factory;
   if (Object.hasOwn(raw, 'sweepRoots')) config.sweepRoots = raw.sweepRoots;

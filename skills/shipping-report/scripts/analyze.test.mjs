@@ -439,3 +439,41 @@ describe('inferred channels', () => {
     });
   });
 });
+
+describe('volume', () => {
+  /** Volume detail as the GitHub reader stores it: PR totals plus the first files GitHub lists. */
+  const volume = {
+    commits: 3,
+    additions: 1000,
+    deletions: 200,
+    changedFiles: 5,
+    files: [
+      { path: 'src/app.js', additions: 30, deletions: 5 },
+      { path: 'package-lock.json', additions: 800, deletions: 120 },
+      { path: 'src/__snapshots__/app.test.js.snap', additions: 60, deletions: 40 },
+      { path: 'docs/guide.md', additions: 100, deletions: 30 },
+      // The fifth changed file is past the listed page: its 10 additions and 5 deletions count.
+    ],
+  };
+
+  it('leaves files matching the default globs out of line and file counts', () => {
+    const model = analyze({ config, todayDate: '2026-03-08', prs: [pr('2026-03-02T00:00:00Z', '2026-03-02T01:00:00Z', { volume })] });
+    assert.deepEqual(model.prs[0].volume, { commits: 3, additions: 140, deletions: 40, files: 3, excludedFiles: 2 });
+  });
+
+  it('uses the configured globs in place of the defaults', () => {
+    const model = analyze({
+      config: { ...config, lineCountExclude: ['docs/**'] },
+      todayDate: '2026-03-08',
+      prs: [pr('2026-03-02T00:00:00Z', '2026-03-02T01:00:00Z', { volume })],
+    });
+    assert.deepEqual(model.prs[0].volume, { commits: 3, additions: 900, deletions: 170, files: 4, excludedFiles: 1 });
+    assert.deepEqual(model.lineCounts.exclude, ['docs/**']);
+  });
+
+  it('gives no volume for a PR whose detail was never read', () => {
+    const model = analyze({ config, todayDate: '2026-03-08', prs: [pr('2026-03-02T00:00:00Z', '2026-03-02T01:00:00Z')] });
+    assert.equal(model.prs[0].volume, null);
+    assert.equal(model.lineCounts.measuredPrs, 0);
+  });
+});

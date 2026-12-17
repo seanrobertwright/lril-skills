@@ -37,6 +37,7 @@ import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekR
 import { archonWorktreeRepo } from './archon.mjs';
 import { exclusionReason } from './filters.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
+import { lineCountGlobs, volumeCounter } from './volume.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -224,6 +225,8 @@ function linkage(closingIssues, mergedMs) {
 export function analyze({ prs, commits = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
+  const lineCountExclude = lineCountGlobs(config);
+  const volumeOf = volumeCounter(lineCountExclude);
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
   const counted = [];
@@ -261,6 +264,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       prTimeHours: hoursBetween(created, merged),
       channel: channelOf(pr),
       quality: pr.quality ?? null,
+      volume: volumeOf(pr),
       ...linkage(pr.closingIssues, merged),
       ...inferChannel(pr, matchedRuns, evidence),
       confidence: 'inferred',
@@ -320,6 +324,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       matchRate: archonMatchRate(archonProblem === null ? archonRuns : [], matchedIds, config, todayDate),
     },
     prs: rows,
+    lineCounts: { exclude: lineCountExclude, measuredPrs: rows.filter((pr) => pr.volume !== null).length },
     quality: qualityRates(rows, weeks),
   };
 }
