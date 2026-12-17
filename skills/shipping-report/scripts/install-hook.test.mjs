@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const INSTALLER = fileURLToPath(new URL('./install-hook.mjs', import.meta.url));
+const tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'install-hook-')));
+after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+let seq = 0;
+
+/**
+ * A sandbox with its own home folder, global git config, data folder and Archon home, so neither
+ * the installer nor git can reach the real ones. Every repo the tests touch lives inside it.
+ */
+function sandbox() {
+  seq += 1;
+  const root = path.join(tmpRoot, `box-${seq}`);
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const env = {};
+  // Only what programs need to start (PATHEXT lets Windows programs find git). Nothing that
+  // carries git config, such as GIT_CONFIG_COUNT, or a channel signal is passed through.
+  const keep = ['PATH', 'Path', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'LOCALAPPDATA', 'APPDATA'];
+  for (const key of keep) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  Object.assign(env, {
+    HOME: home,
+    USERPROFILE: home,
+    GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    SHIPPING_REPORT_HOME: path.join(home, '.productivity'),
+    ARCHON_HOME: path.join(home, '.archon'),
+  });
+  fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+
+  const run = (cmd, args, cwd = root) => spawnSync(cmd, args, { cwd, env, encoding: 'utf8' });
+  const git = (cwd, ...args) => {
+    const r = run('git', args, cwd);
+    assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const install = (...args) => run(process.execPath, [INSTALLER, ...args]);
+  const repo = (...parts) => {
+    const dir = path.join(root, ...parts);
+    fs.mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '-q');
+    return dir;
+  };
+  /** Commit a file and return the full message git recorded. */
+  const commit = (dir, subject) => {
+    fs.writeFileSync(path.join(dir, `f${Math.floor(Math.random() * 1e9)}.txt`), subject);
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', subject);
+    return git(dir, 'log', '-1', '--format=%B');
+  };
+  return { root, home, env, run, git, install, repo, commit };
+}
+
+function shippedVia(message) {
+  return message
+    .split('\n')
+    .filter((l) => l.startsWith('Shipped-Via:'))
+    .map((l) => l.slice('Shipped-Via:'.length).trim());
+}
+
+describe('install-hook', () => {
+  it('sets init.templateDir so a newly initialised repo stamps its commits', () => {
+    const box = sandbox();
+    const result = box.install();
+    assert.equal(result.status, 0, result.stderr);
+
+    const templateDir = box.git(box.root, 'config', '--global', 'init.templateDir');
+    assert.ok(templateDir, 'init.templateDir is set');
+
+    const fresh = box.repo('new-clone');
+    assert.deepEqual(shippedVia(box.commit(fresh, 'First commit')), ['terminal']);
+  });
+
+  it('sweeps existing repos under the Archon workspaces and the projects folder, and nothing else', () => {
+    const box = sandbox();
+    const archonRepo = box.repo('home', '.archon', 'workspaces', 'acme', 'widget', 'source');
+    const project = box.repo('home', 'Projects', 'gadget');
+    const nested = box.repo('home', 'Projects', 'clients', 'acme', 'portal');
+    const outside = box.repo('elsewhere', 'other');
+
+    const result = box.install();
+    assert.equal(result.status, 0, result.stderr);
+
+    assert.deepEqual(shippedVia(box.commit(archonRepo, 'Archon work')), ['archon']);
+    assert.deepEqual(shippedVia(box.commit(project, 'Project work')), ['terminal']);
+    assert.deepEqual(shippedVia(box.commit(nested, 'Nested work')), ['terminal']);
+    assert.deepEqual(shippedVia(box.commit(outside, 'Unswept work')), []);
+  });
+
+  /** A repo whose own prepare-commit-msg hook adds a trailer and counts its runs in a file. */
+  function repoWithOwnHook(box, ...parts) {
+    const dir = box.repo(...parts);
+    const counter = path.join(box.root, `runs-${seq}.log`);
+    const hook = path.join(dir, '.git', 'hooks', 'prepare-commit-msg');
+    fs.writeFileSync(
+      hook,
+      `#!/bin/sh\necho ran >> '${counter.replaceAll('\\', '/')}'\ngit interpret-trailers --in-place --trailer 'Existing-Hook: ran' "$1"\n`,
+      { mode: 0o755 },
+    );
+    fs.chmodSync(hook, 0o755);
+    const runs = () => (fs.existsSync(counter) ? fs.readFileSync(counter, 'utf8').trim().split('\n').length : 0);
+    return { dir, runs };
+  }
+
+  it('chains to a repo\'s existing prepare-commit-msg hook, which still runs', () => {
+    const box = sandbox();
+    const { dir, runs } = repoWithOwnHook(box, 'home', 'Projects', 'hooked');
+
+    assert.equal(box.install().status, 0);
+    const message = box.commit(dir, 'Hooked work');
+
+    assert.equal(runs(), 1);
+    assert.match(message, /^Existing-Hook: ran$/m);
+    assert.deepEqual(shippedVia(message), ['terminal']);
+  });
+
+  it('can run again without chaining the hook to itself', () => {
+    const box = sandbox();
+    const { dir, runs } = repoWithOwnHook(box, 'home', 'Projects', 'hooked');
+
+    assert.equal(box.install().status, 0);
+    const again = box.install();
+    assert.equal(again.status, 0, again.stderr);
+    const message = box.commit(dir, 'Hooked work');
+
+    assert.equal(runs(), 1);
+    assert.deepEqual(shippedVia(message), ['terminal']);
+    assert.equal(message.match(/^Existing-Hook: ran$/gm).length, 1);
+  });
+
+  it('lets a commit through, with no trailer, when the stamp itself fails', () => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'broken');
+    assert.equal(box.install().status, 0);
+    fs.rmSync(path.join(box.env.SHIPPING_REPORT_HOME, 'hooks', 'stamp-hook.mjs'));
+
+    assert.deepEqual(shippedVia(box.commit(dir, 'Still commits')), []);
+  });
+
+  it('keeps the veto of the hook it chains to: a failing repo hook still stops the commit', () => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'veto');
+    const hook = path.join(dir, '.git', 'hooks', 'prepare-commit-msg');
+    fs.writeFileSync(hook, '#!/bin/sh\necho "vetoed" >&2\nexit 3\n', { mode: 0o755 });
+    fs.chmodSync(hook, 0o755);
+    assert.equal(box.install().status, 0);
+
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
+    box.git(dir, 'add', '-A');
+    const result = box.run('git', ['commit', '-q', '-m', 'Blocked by the repo hook'], dir);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /vetoed/);
+  });
+
+  /** How to run pre-commit here: on PATH, else through uvx, else not at all. */
+  function preCommitCommand(box) {
+    if (box.run('pre-commit', ['--version']).status === 0) return ['pre-commit', []];
+    if (box.run('uvx', ['pre-commit', '--version']).status === 0) return ['uvx', ['pre-commit']];
+    return null;
+  }
+
+  it('never sets core.hooksPath, so pre-commit install still succeeds in a swept repo', (t) => {
+    const box = sandbox();
+    const dir = box.repo('home', 'Projects', 'precommit');
+    fs.writeFileSync(path.join(dir, '.pre-commit-config.yaml'), 'repos: []\n');
+    assert.equal(box.install().status, 0);
+
+    assert.notEqual(box.run('git', ['config', '--global', '--get', 'core.hooksPath']).status, 0);
+    assert.notEqual(box.run('git', ['config', '--get', 'core.hooksPath'], dir).status, 0);
+
+    const preCommit = preCommitCommand(box);
+    if (preCommit === null) {
+      t.skip('pre-commit is not available (neither pre-commit nor uvx is on PATH)');
+      return;
+    }
+    const [cmd, prefix] = preCommit;
+    const installed = box.run(cmd, [...prefix, 'install'], dir);
+    assert.equal(installed.status, 0, `${installed.stdout}\n${installed.stderr}`);
+    assert.ok(fs.existsSync(path.join(dir, '.git', 'hooks', 'pre-commit')));
+    assert.deepEqual(shippedVia(box.commit(dir, 'After pre-commit install')), ['terminal']);
+  });
+});
