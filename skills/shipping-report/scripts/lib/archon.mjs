@@ -53,6 +53,19 @@ export function archonRunner(cwd) {
   };
 }
 
+const WORKTREE_RE = /\/\.archon[^/]*\/workspaces\/([^/]+)\/([^/]+)\/worktrees\/./i;
+
+/**
+ * The repo (`owner/repo`) of an Archon worktree path such as
+ * `~/.archon/workspaces/<owner>/<repo>/worktrees/<branch>`, or null for any other path.
+ * Windows and POSIX separators both work.
+ */
+export function archonWorktreeRepo(cwd) {
+  if (typeof cwd !== 'string') return null;
+  const match = WORKTREE_RE.exec(cwd.replaceAll('\\', '/'));
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
 function issueNumber(text) {
   const n = Number(text);
   return Number.isSafeInteger(n) && n > 0 ? n : null;

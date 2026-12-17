@@ -35,11 +35,14 @@ describe('analyze', () => {
         pr('2026-03-16T00:00:00Z', '2026-03-16T06:00:00Z'), // W12, 6 h
       ],
     });
-    assert.deepEqual(model.weeks, [
-      { week: '2026-W10', start: '2026-03-02', merged: 2, medianPrTimeHours: 13 },
-      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null },
-      { week: '2026-W12', start: '2026-03-16', merged: 1, medianPrTimeHours: 6 },
-    ]);
+    assert.deepEqual(
+      model.weeks.map(({ byChannel, ...w }) => w),
+      [
+        { week: '2026-W10', start: '2026-03-02', merged: 2, medianPrTimeHours: 13 },
+        { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null },
+        { week: '2026-W12', start: '2026-03-16', merged: 1, medianPrTimeHours: 6 },
+      ],
+    );
     assert.equal(model.totals.mergedPrs, 3);
     assert.equal(model.totals.medianPrTimeHours, 6);
     assert.deepEqual(model.range, { from: '2026-03-02', to: '2026-03-20', timeZone: 'UTC' });
@@ -117,5 +120,212 @@ describe('analyze', () => {
     assert.equal(model.totals.mergedPrs, 0);
     assert.equal(model.totals.medianPrTimeHours, null);
     assert.deepEqual(model.weeks.map((w) => w.merged), [0]);
+  });
+});
+
+describe('inferred channels', () => {
+  const today = '2026-12-20';
+  const merged = (extra = {}) => pr('2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', extra);
+
+  it('labels a PR with no signal local, inferred', () => {
+    const model = analyze({ config, todayDate: today, prs: [merged()], archonRuns: [], transcripts: [] });
+    assert.equal(model.prs[0].channel, 'local');
+    assert.equal(model.prs[0].confidence, 'inferred');
+  });
+
+  const trailer = (key, value) => ({ trailers: [{ key, value }] });
+
+  it('labels a PR cloud when a commit carries a claude.ai/code session trailer', () => {
+    const model = analyze({
+      config,
+      todayDate: today,
+      prs: [
+        merged({ commits: [trailer('Co-Authored-By', 'Claude'), trailer('Claude-Session', 'https://claude.ai/code/session_01AbC')] }),
+        merged({ commits: [trailer('Claude-Session', 'claude.ai/code/session_02')] }),
+        merged({ commits: [trailer('Claude-Session', 'https://example.com/code/x')] }),
+      ],
+    });
+    assert.deepEqual(model.prs.map((p) => p.channel), ['cloud', 'cloud', 'local']);
+    assert.ok(model.prs.every((p) => p.confidence === 'inferred'));
+  });
+
+  it('labels a PR archon when a transcript in an Archon worktree of its repo was on its head branch', () => {
+    const transcripts = [
+      { cwd: 'C:\\Users\\me\\.archon\\workspaces\\acme\\App\\worktrees\\ticket-5', branches: ['ticket-5'] },
+      { cwd: '/home/me/.archon/workspaces/acme/app/worktrees/feat/x', branches: ['main', 'feat/x'] },
+      { cwd: 'E:\\Projects\\app', branches: ['local-only'] },
+      { cwd: '/home/me/.archon/workspaces/acme/other/worktrees/elsewhere', branches: ['elsewhere'] },
+    ];
+    const model = analyze({
+      config,
+      todayDate: today,
+      archonRuns: [],
+      transcripts,
+      prs: [
+        merged({ headRef: 'ticket-5' }),
+        merged({ headRef: 'feat/x', commits: [trailer('Claude-Session', 'https://claude.ai/code/s')] }),
+        merged({ headRef: 'local-only' }), // a transcript on the branch, but not in an Archon worktree
+        merged({ headRef: 'elsewhere' }), // an Archon worktree, but of another repo
+      ],
+    });
+    assert.deepEqual(
+      model.prs.map((p) => [p.number, p.channel]).sort((a, b) => a[0] - b[0]).map((x) => x[1]),
+      ['archon', 'archon', 'local', 'local'],
+    );
+  });
+
+  const archonRun = (extra = {}) => ({
+    id: `run-${next++}`,
+    repo: 'acme/app',
+    workflow: 'octo/lril-sdlc:implement',
+    status: 'completed',
+    outcome: 'succeeded',
+    ticket: 7,
+    startedAt: '2026-11-30T10:00:00.000Z',
+    finishedAt: '2026-11-30T11:00:00.000Z',
+    tokens: null,
+    costUsd: null,
+    ...extra,
+  });
+
+  it('labels a PR archon when a completed Archon implement run in its repo had a ticket it closes', () => {
+    const model = analyze({
+      config,
+      todayDate: today,
+      transcripts: [],
+      archonRuns: [archonRun({ ticket: 7 }), archonRun({ ticket: 8, repo: 'Acme/App' })],
+      prs: [
+        merged({ closingIssues: [{ repo: 'acme/app', number: 7 }] }),
+        merged({ headRef: 'feat/issue-8' }), // closes nothing on record, but its branch names the ticket
+        merged({ closingIssues: [{ repo: 'other/repo', number: 7 }] }), // same number, another repo
+        merged({ headRef: 'feat/issue-80' }),
+      ],
+    });
+    assert.deepEqual(
+      [...model.prs].sort((a, b) => a.number - b.number).map((p) => [p.channel, p.inferredFrom]),
+      [
+        ['archon', 'archon run'],
+        ['archon', 'archon run'],
+        ['local', 'no signal'],
+        ['local', 'no signal'],
+      ],
+    );
+  });
+
+  it('ignores Archon runs that are not completed implement runs, or started after the merge', () => {
+    const closes7 = { closingIssues: [{ repo: 'acme/app', number: 7 }] };
+    const runs = [
+      archonRun({ status: 'failed' }),
+      archonRun({ status: 'cancelled' }),
+      archonRun({ workflow: 'octo/lril-sdlc:code-review' }),
+      archonRun({ startedAt: '2026-12-03T00:00:00Z' }), // after the merge on 2026-12-02
+      archonRun({ startedAt: null }),
+      archonRun({ repo: 'acme/other' }),
+    ];
+    for (const run of runs) {
+      const model = analyze({ config, todayDate: today, transcripts: [], archonRuns: [run], prs: [merged(closes7)] });
+      assert.equal(model.prs[0].channel, 'local', JSON.stringify(run));
+    }
+    const model = analyze({
+      config,
+      todayDate: today,
+      transcripts: [],
+      archonRuns: [archonRun({ workflow: 'archon-implement' })],
+      prs: [merged(closes7)],
+    });
+    assert.equal(model.prs[0].channel, 'archon');
+  });
+
+  it('applies the rules in order: Archon run, then Archon transcript, then cloud trailer', () => {
+    const cloud = { commits: [trailer('Claude-Session', 'https://claude.ai/code/session_x')] };
+    const transcripts = [{ cwd: '/u/.archon/workspaces/acme/app/worktrees/feat/issue-7', branches: ['feat/issue-7'] }];
+    const model = analyze({
+      config,
+      todayDate: today,
+      transcripts,
+      archonRuns: [archonRun({ ticket: 7 })],
+      prs: [
+        merged({ ...cloud, closingIssues: [{ repo: 'acme/app', number: 7 }] }), // run and cloud: Archon wins
+        merged({ ...cloud, headRef: 'feat/issue-7' }), // run, transcript and cloud: the run wins
+      ],
+    });
+    const byNumber = Object.fromEntries(model.prs.map((p) => [p.number, [p.channel, p.inferredFrom]]));
+    const numbers = model.prs.map((p) => p.number).sort((a, b) => a - b);
+    assert.deepEqual(byNumber[numbers[0]], ['archon', 'archon run']);
+    assert.deepEqual(byNumber[numbers[1]], ['archon', 'archon run']);
+
+    const noRun = analyze({ config, todayDate: today, transcripts, archonRuns: [], prs: [merged({ ...cloud, headRef: 'feat/issue-7' })] });
+    assert.deepEqual([noRun.prs[0].channel, noRun.prs[0].inferredFrom], ['archon', 'archon transcript']);
+
+    const cloudOnly = analyze({ config, todayDate: today, transcripts: [], archonRuns: [], prs: [merged(cloud)] });
+    assert.deepEqual([cloudOnly.prs[0].channel, cloudOnly.prs[0].inferredFrom], ['cloud', 'cloud trailer']);
+  });
+
+  it('splits merged PRs per week by channel', () => {
+    const model = analyze({
+      config,
+      todayDate: '2026-12-13',
+      transcripts: [],
+      archonRuns: [archonRun({ ticket: 7 })],
+      prs: [
+        merged({ closingIssues: [{ repo: 'acme/app', number: 7 }] }), // W49, archon
+        merged({ commits: [trailer('Claude-Session', 'https://claude.ai/code/s')] }), // W49, cloud
+        merged(), // W49, local
+        pr('2026-12-07T00:00:00Z', '2026-12-08T00:00:00Z'), // W50, local
+      ],
+    });
+    const none = { factory: 0, archon: 0, cloud: 0, quay: 0, terminal: 0, local: 0 };
+    assert.deepEqual(
+      model.weeks.map((w) => [w.week, w.byChannel]),
+      [
+        ['2026-W49', { ...none, archon: 1, cloud: 1, local: 1 }],
+        ['2026-W50', { ...none, local: 1 }],
+      ],
+    );
+    assert.deepEqual(model.totals.byChannel, { ...none, archon: 1, cloud: 1, local: 2 });
+  });
+
+  it('reports the Archon match rate: completed implement runs matched to a merged PR, per repo', () => {
+    const model = analyze({
+      config,
+      todayDate: today,
+      transcripts: [],
+      archonRuns: [
+        archonRun({ ticket: 7 }), // matched
+        archonRun({ ticket: 7 }), // a second run on the same ticket, also matched
+        archonRun({ ticket: 9 }), // no PR closes #9
+        archonRun({ ticket: null }), // no ticket, so never matched
+        archonRun({ repo: 'acme/tool', ticket: 3 }), // matched
+        archonRun({ repo: 'Acme/Sandbox', ticket: 1 }), // excluded repo
+        archonRun({ status: 'failed', ticket: 9 }), // not completed
+        archonRun({ workflow: 'octo/lril-sdlc:code-review' }), // not an implement run
+        archonRun({ startedAt: '2026-02-01T00:00:00Z', ticket: 4 }), // before the baseline
+        archonRun({ repo: null, ticket: 7 }), // no repo
+      ],
+      prs: [
+        merged({ closingIssues: [{ repo: 'acme/app', number: 7 }] }),
+        merged({ repo: 'acme/tool', headRef: 'feat/issue-3' }),
+      ],
+    });
+    assert.deepEqual(model.archon, {
+      available: true,
+      problem: null,
+      matchRate: {
+        repos: [
+          { repo: 'acme/app', completedRuns: 4, matchedRuns: 2, rate: 0.5 },
+          { repo: 'acme/tool', completedRuns: 1, matchedRuns: 1, rate: 1 },
+        ],
+        total: { completedRuns: 5, matchedRuns: 3, rate: 0.6 },
+      },
+    });
+  });
+
+  it('says when Archon could not be read', () => {
+    const model = analyze({ config, todayDate: today, prs: [], archonProblem: 'the archon command is not installed' });
+    assert.deepEqual(model.archon, {
+      available: false,
+      problem: 'the archon command is not installed',
+      matchRate: { repos: [], total: { completedRuns: 0, matchedRuns: 0, rate: null } },
+    });
   });
 });
