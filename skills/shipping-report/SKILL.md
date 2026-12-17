@@ -31,8 +31,6 @@ The script:
   search only from the date the last run reached, kept in `~/.productivity/cursors.json`
 - drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
   upstream merged into it)
-- asks GitHub for the details (head branch, size) of each PR it has not stored before, so a run
-  with no new merges makes no PR-detail calls
 - stores the PRs in `~/.productivity/prs.jsonl` after each month, writing to a temporary file and
   renaming it, so a run that is interrupted keeps what it fetched and never leaves a broken file
 - waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
@@ -40,7 +38,7 @@ The script:
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
-The first run is the slow one: it makes one PR-detail call per merged PR, and may sit out a rate
+The first run is the slow one: it searches every month since the baseline, and may sit out a rate
 limit. Later runs fetch only what is new. If a run stops partway, run it again; it resumes where it
 stopped. Add `--offline` to report from the stored PRs without searching GitHub.
 

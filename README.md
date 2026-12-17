@@ -264,7 +264,7 @@ Counts the pull requests you merged, across every GitHub repo you have authored 
 
 It searches GitHub through `gh` one calendar month at a time from a baseline date (2026-01-01 by default), so no search hits GitHub's 1,000-result cap. It leaves out repos on your exclude list and fork syncs, keeps the PRs in `~/.productivity/`, and writes a self-contained HTML dashboard there: merged PRs per week and median PR time (opened to merged), as inline SVG charts with no external assets. A short summary appears in chat.
 
-Only the first run is slow. Later runs search from where the last one stopped and fetch details only for PRs they have not stored, a run cut short resumes where it stopped, and a GitHub rate limit means a wait and a retry rather than a failure.
+Only the first run is slow. Later runs search only from where the last one stopped, a run cut short resumes where it stopped, and a GitHub rate limit means a wait and a retry rather than a failure.
 
 Settings live in `~/.productivity/config.json`, created on the first run: the baseline date, the repos to exclude and the time zone weeks are counted in. A malformed value stops the run with a message naming the key.
 

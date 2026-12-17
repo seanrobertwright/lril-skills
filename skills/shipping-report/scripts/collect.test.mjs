@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { collect } from './lib/collect.mjs';
-import { parseTimestamp } from './lib/dates.mjs';
+import { dateInZone, parseTimestamp } from './lib/dates.mjs';
 import { githubReader } from './lib/github.mjs';
 import { readCursors, readPrs } from './lib/store.mjs';
 
@@ -60,29 +60,21 @@ function node(repo, number, mergedAt) {
 
 /**
  * A fake `gh` over a list of merged PR nodes. Searches answer with the nodes whose UTC merge date
- * falls in the queried range; detail queries answer for one PR. Every call is recorded.
+ * falls in the queried range, and are recorded; any other call fails the test.
  */
 function fakeGh(nodes) {
-  const calls = { searches: [], details: [] };
+  const calls = { searches: [] };
   const run = (args) => {
-    const field = (name) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
-    const q = field('q');
-    if (q !== undefined) {
-      const [from, to] = q.split('merged:')[1].split('..');
-      calls.searches.push(`${from}..${to}`);
-      const hits = nodes.filter((n) => n.mergedAt.slice(0, 10) >= from && n.mergedAt.slice(0, 10) <= to);
-      return JSON.stringify({
-        data: { search: { issueCount: hits.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: hits } },
-      });
-    }
-    const id = `${field('owner')}/${field('name')}#${field('number')}`;
-    calls.details.push(id);
+    const q = args.find((a) => a.startsWith('q='));
+    assert.ok(q !== undefined, `unexpected gh call: ${args.slice(0, 2).join(' ')}`);
+    const [from, to] = q.split('merged:')[1].split('..');
+    calls.searches.push(`${from}..${to}`);
+    const hits = nodes.filter((n) => {
+      const merged = dateInZone(parseTimestamp(n.mergedAt), 'UTC');
+      return merged >= from && merged <= to;
+    });
     return JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: { headRefName: `feat/${field('number')}`, additions: 10, deletions: 2, changedFiles: 3, commits: { totalCount: 4 } },
-        },
-      },
+      data: { search: { issueCount: hits.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: hits } },
     });
   };
   return { run, calls };
@@ -90,10 +82,11 @@ function fakeGh(nodes) {
 
 function runAt(dir, gh, iso, { sleep = () => {}, log = () => {} } = {}) {
   const nowMs = parseTimestamp(iso);
-  const todayDate = iso.slice(0, 10);
+  const todayDate = dateInZone(nowMs, config.timeZone);
+  const backoff = { sleep, log, clock: () => nowMs };
   return collect({
     dir,
-    readers: [githubReader({ config, todayDate, nowMs, clock: () => nowMs, run: gh.run, login: 'me', sleep, log })],
+    readers: [githubReader({ config, todayDate, nowMs, run: gh.run, login: 'me', backoff })],
   });
 }
 
@@ -109,15 +102,20 @@ function ghFailure(status, headers, body) {
   return err;
 }
 
-/** Wrap a fake gh so its first `times` calls matching `when(args)` fail with `failure()`. */
-function failingFirst(gh, times, when, failure) {
+/**
+ * Wrap a fake gh so its first `times` calls matching `when(args)` answer with `respond()`
+ * instead: an Error is thrown, as gh exiting non-zero; a string is returned as gh's output.
+ */
+function failingFirst(gh, times, when, respond) {
   let left = times;
   return {
     ...gh,
     run(args) {
       if (left > 0 && when(args)) {
         left -= 1;
-        throw failure();
+        const answer = respond();
+        if (answer instanceof Error) throw answer;
+        return answer;
       }
       return gh.run(args);
     },
@@ -125,28 +123,22 @@ function failingFirst(gh, times, when, failure) {
 }
 
 const isSearch = (args) => args.some((a) => a.startsWith('q='));
+/** A search of the month that starts on `from`. */
+const searchesMonth = (from) => (args) => args.some((a) => a.startsWith('q=') && a.includes(`merged:${from}..`));
 
 describe('collect with the GitHub reader', () => {
-  it('fetches PR details once; a second run with no new data makes no detail calls', () =>
+  it('a second run with no new data searches only the dates since the last run and stores nothing new', () =>
     withStore((dir) => {
       const gh = fakeGh([node('acme/app', 1, '2026-02-03T10:00:00Z'), node('acme/app', 2, '2026-03-04T10:00:00Z')]);
-      runAt(dir, gh, '2026-03-10T12:00:00Z');
-      assert.deepEqual(gh.calls.details.sort(), ['acme/app#1', 'acme/app#2']);
-      assert.deepEqual(
-        readPrs(dir).map((p) => [p.id, p.headRef, p.additions, p.deletions, p.changedFiles, p.commitCount]),
-        [
-          ['acme/app#1', 'feat/1', 10, 2, 3, 4],
-          ['acme/app#2', 'feat/2', 10, 2, 3, 4],
-        ],
-      );
+      const first = runAt(dir, gh, '2026-03-10T12:00:00Z');
+      assert.deepEqual(first.github, { saved: 2, stored: 2 });
+      assert.deepEqual(gh.calls.searches, ['2025-12-31..2025-12-31', '2026-01-01..2026-01-31', '2026-02-01..2026-02-28', '2026-03-01..2026-03-11']);
 
-      gh.calls.details.length = 0;
       gh.calls.searches.length = 0;
-      runAt(dir, gh, '2026-03-11T12:00:00Z');
-      assert.deepEqual(gh.calls.details, []);
-      // Only the dates since the last run are searched again.
+      const second = runAt(dir, gh, '2026-03-11T12:00:00Z');
       assert.deepEqual(gh.calls.searches, ['2026-03-10..2026-03-12']);
-      assert.equal(readPrs(dir).length, 2);
+      assert.deepEqual(second.github, { saved: 0, stored: 2 });
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1', 'acme/app#2']);
     }));
 });
 
@@ -166,28 +158,23 @@ describe('an interrupted run', () => {
       assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
       assert.deepEqual(readCursors(dir), cursorBefore);
 
-      const gh = fakeGh([first, second]);
-      runAt(dir, gh, '2026-03-10T12:00:00Z');
+      const result = runAt(dir, fakeGh([first, second]), '2026-03-10T12:00:00Z');
       assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1', 'acme/app#2']);
-      assert.deepEqual(gh.calls.details, ['acme/app#2']);
+      assert.deepEqual(result.github, { saved: 1, stored: 2 });
       assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
     }));
 
   it('a run that fails partway keeps the months it finished, and the next run resumes from there', () =>
     withStore((dir) => {
       const nodes = [node('acme/app', 1, '2026-01-10T10:00:00Z'), node('acme/app', 2, '2026-02-10T10:00:00Z')];
-      const failing = fakeGh(nodes);
-      const run = (args) => {
-        if (args.some((a) => a === 'number=2')) throw new Error('network down');
-        return failing.run(args);
-      };
-      assert.throws(() => runAt(dir, { run }, '2026-02-20T12:00:00Z'), /network down/);
+      const failing = failingFirst(fakeGh(nodes), 1, searchesMonth('2026-02-01'), () => new Error('network down'));
+      assert.throws(() => runAt(dir, failing, '2026-02-20T12:00:00Z'), /network down/);
       assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
 
       const gh = fakeGh(nodes);
-      runAt(dir, gh, '2026-02-20T12:00:00Z');
+      const result = runAt(dir, gh, '2026-02-20T12:00:00Z');
       assert.deepEqual(gh.calls.searches, ['2026-01-31..2026-01-31', '2026-02-01..2026-02-21']);
-      assert.deepEqual(gh.calls.details, ['acme/app#2']);
+      assert.deepEqual(result.github, { saved: 1, stored: 2 });
       assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1', 'acme/app#2']);
     }));
 });
@@ -211,16 +198,16 @@ describe('GitHub rate limits', () => {
       assert.equal(gh.calls.searches.length, 4, 'every month was still searched');
     }));
 
-  it('honours retry-after on a secondary limit, including on a PR-detail call', () =>
+  it('honours retry-after on a secondary limit', () =>
     withStore((dir) => {
       const gh = fakeGh([node('acme/app', 1, '2026-03-04T10:00:00Z')]);
-      const limited = failingFirst(gh, 2, (args) => !isSearch(args), () =>
+      const limited = failingFirst(gh, 2, isSearch, () =>
         ghFailure(429, { 'Retry-After': '30' }, { message: 'You have exceeded a secondary rate limit' }),
       );
       const waits = [];
       runAt(dir, limited, '2026-03-10T12:00:00Z', { sleep: (ms) => waits.push(ms) });
       assert.deepEqual(waits, [30_000, 30_000]);
-      assert.deepEqual(readPrs(dir).map((p) => [p.id, p.headRef]), [['acme/app#1', 'feat/1']]);
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
     }));
 
   it('waits on a GraphQL RATE_LIMITED answer that comes back with status 200', () =>
@@ -228,17 +215,13 @@ describe('GitHub rate limits', () => {
       const iso = '2026-03-10T12:00:00Z';
       const resetSec = parseTimestamp(iso) / 1000 + 600;
       const gh = fakeGh([node('acme/app', 1, '2026-03-04T10:00:00Z')]);
-      let first = true;
-      const limited = {
-        run(args) {
-          if (first && isSearch(args)) {
-            first = false;
-            const body = { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] };
-            return `HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: ${resetSec}\r\n\r\n${JSON.stringify(body)}`;
-          }
-          return gh.run(args);
-        },
-      };
+      const body = { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] };
+      const limited = failingFirst(
+        gh,
+        1,
+        isSearch,
+        () => `HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: ${resetSec}\r\n\r\n${JSON.stringify(body)}`,
+      );
       const waits = [];
       runAt(dir, limited, iso, { sleep: (ms) => waits.push(ms) });
       assert.deepEqual(waits, [601_000]);
@@ -249,7 +232,7 @@ describe('GitHub rate limits', () => {
     withStore((dir) => {
       const nodes = [node('acme/app', 1, '2026-01-10T10:00:00Z'), node('acme/app', 2, '2026-02-10T10:00:00Z')];
       const gh = fakeGh(nodes);
-      const stuck = failingFirst(gh, Infinity, (args) => args.includes('number=2'), () =>
+      const stuck = failingFirst(gh, Infinity, searchesMonth('2026-02-01'), () =>
         ghFailure(403, { 'Retry-After': '5' }, { message: 'secondary rate limit' }),
       );
       const waits = [];

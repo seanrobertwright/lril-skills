@@ -46,7 +46,7 @@ export function main(argv, { env = process.env, run, nowMs = Date.now(), log = (
     log(`Searching GitHub for PRs merged since the last run (baseline ${config.baseline}), one month at a time...`);
     const { github } = collect({
       dir,
-      readers: [githubReader({ config, todayDate, nowMs, log, ...(run ? { run } : {}) })],
+      readers: [githubReader({ config, todayDate, nowMs, backoff: { log }, ...(run ? { run } : {}) })],
     });
     log(`Fetched ${github.saved} new PRs; ${github.stored} stored.`);
   }

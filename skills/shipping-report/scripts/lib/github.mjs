@@ -229,44 +229,20 @@ export function fetchMergedPrs({
   return { prs, dropped, queries };
 }
 
-const DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      headRefName additions deletions changedFiles
-      commits { totalCount }
-    }
-  }
-}`;
-
-/** One PR-detail call: the head branch and the PR's size. */
-function prDetails(run, pr) {
-  const [owner, name] = pr.repo.split('/');
-  const args = ['api', 'graphql', '-f', `query=${DETAIL_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`];
-  const body = JSON.parse(run(args));
-  if (body.errors?.length) throw new Error(`GitHub PR lookup for ${pr.id} failed: ${body.errors.map((e) => e.message).join('; ')}`);
-  const detail = body.data?.repository?.pullRequest;
-  if (!detail) throw new Error(`GitHub returned no PR for ${pr.id}`);
-  return {
-    headRef: detail.headRefName,
-    additions: detail.additions,
-    deletions: detail.deletions,
-    changedFiles: detail.changedFiles,
-    commitCount: detail.commits.totalCount,
-  };
-}
-
 /**
  * The GitHub reader for the collector. Its cursor is `{ baseline, searchedThrough }`: every UTC
  * merge date before `searchedThrough` has been searched and stored. A run searches again from
- * that date (inclusive, since a merge can land on it after the run) and asks for details only of
- * PRs not already stored, so a run with no new merges makes no PR-detail calls. A changed
- * baseline discards the cursor and searches from the new baseline; stored PRs are still skipped.
+ * that date (inclusive, since a merge can land on it after the run) and saves only PRs not
+ * already stored, so a run with no new merges re-searches the latest dates and stores nothing.
+ * A changed baseline discards the cursor and searches from the new baseline; stored PRs are
+ * still skipped.
  *
  * The cursor advances after each month, so an interrupted backfill resumes where it stopped.
+ * `backoff` (`{ sleep, clock, log }`) is passed to `withBackoff`.
  */
-export function githubReader({ config, todayDate, nowMs, run = ghRunner, login, sleep, clock, log }) {
+export function githubReader({ config, todayDate, nowMs, run = ghRunner, login, backoff }) {
   const utcToday = dateInZone(nowMs, 'UTC');
-  const gh = withBackoff(run, { sleep, clock, log });
+  const gh = withBackoff(run, backoff);
   return {
     source: 'github',
     file: PRS_FILE,
@@ -279,7 +255,7 @@ export function githubReader({ config, todayDate, nowMs, run = ghRunner, login, 
         login: login ?? currentLogin(gh),
         ...(resume ? { from: cursor.searchedThrough } : {}),
         onMonth({ range, prs }) {
-          const fresh = prs.filter((pr) => !has(pr.id)).map((pr) => ({ ...pr, ...prDetails(gh, pr) }));
+          const fresh = prs.filter((pr) => !has(pr.id));
           const searchedThrough = range.to < utcToday ? range.to : utcToday;
           save(fresh, { baseline: config.baseline, searchedThrough });
         },
