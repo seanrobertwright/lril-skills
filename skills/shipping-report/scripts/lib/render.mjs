@@ -70,6 +70,11 @@ export function channelFigure(n, stamped = 0) {
   return n ? `${n} (${stampSplit(n, stamped)})` : '0';
 }
 
+/** How many of a week's or the totals' PRs in channel `c` are stamped; zero when the model has no split. */
+function stampedOf(row, c) {
+  return row.stampedByChannel?.[c] ?? 0;
+}
+
 export function formatPercent(rate) {
   return rate === null || rate === undefined ? '—' : `${Math.round(rate * 100)}%`;
 }
@@ -241,7 +246,7 @@ export function channelChartSvg({ weeks, channels, label }) {
         if (n <= 0) continue;
         const h = scale(n);
         base -= h;
-        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)} (${stampSplit(n, w.stampedByChannel?.[channel] ?? 0)})`;
+        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)} (${stampSplit(n, stampedOf(w, channel))})`;
         out.push(barRect({ cls: `bar ch-${channel}`, x, y: base, barW, h, title }));
       }
       return out.join('');
@@ -275,10 +280,10 @@ function matchRateSection(archon) {
 
 /** Merged PRs per channel present, split into stamped and inferred, with human touch-ups. */
 function channelTable(model, channels) {
-  const { byChannel, stampedByChannel = {}, humanTouchUps = {} } = model.totals;
+  const { byChannel, humanTouchUps = {} } = model.totals;
   const rows = channels
     .map((c) => {
-      const stamped = stampedByChannel[c] ?? 0;
+      const stamped = stampedOf(model.totals, c);
       const cells = [byChannel[c], stamped, byChannel[c] - stamped, humanTouchUps[c] ?? 0];
       return `<tr><td>${esc(channelLabel(c))}</td>${cells.map((v) => `<td class="n">${esc(v)}</td>`).join('')}</tr>`;
     })
@@ -354,18 +359,23 @@ function prRow(pr) {
   return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
 }
 
-function rateCells(r) {
-  return [r.merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
+function rateCells(r, merged = r.merged) {
+  return [merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
     .map((v) => `<td class="n">${esc(v)}</td>`)
     .join('');
 }
 
 const RATE_HEADERS = ['Merged', ...RATE_FIELDS.map((f) => f.label)].map((label) => `<th scope="col">${esc(label)}</th>`).join('');
 
-/** The quality section: rates per channel and per week. Empty when the model has no quality. */
-function qualitySection(quality) {
+/**
+ * The quality section: rates per channel and per week, each channel's merged figure marked as
+ * stamped or inferred. Empty when the model has no quality.
+ */
+function qualitySection(quality, totals) {
   if (!quality) return '';
-  const channelRows = quality.channels.map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c)}</tr>`).join('');
+  const channelRows = quality.channels
+    .map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c, channelFigure(c.merged, stampedOf(totals, c.channel)))}</tr>`)
+    .join('');
   const weekRows = [...quality.weeks]
     .reverse()
     .map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td>${rateCells(w)}</tr>`)
@@ -419,7 +429,7 @@ export function renderHtml(model) {
     .map(
       (w) =>
         `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td>` +
-        channels.map((c) => `<td class="n">${esc(channelFigure(w.byChannel[c], w.stampedByChannel?.[c] ?? 0))}</td>`).join('') +
+        channels.map((c) => `<td class="n">${esc(channelFigure(w.byChannel[c], stampedOf(w, c)))}</td>`).join('') +
         `<td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
     )
     .join('');
@@ -466,7 +476,7 @@ ${shareChart}
 <summary>Weekly numbers</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
-${qualitySection(model.quality)}
+${qualitySection(model.quality, totals)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
 <table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
@@ -491,7 +501,7 @@ export function renderMarkdown(model, htmlPath) {
     `- Issue-closing PRs: **${totals.issueClosingPrs}**; no issue: **${totals.noIssuePrs}**; closed issue later reopened: **${totals.reopenedPrs}**`,
   ];
   const present = channelsPresent(model);
-  const split = present.map((c) => `${channelLabel(c)} ${channelFigure(totals.byChannel[c], totals.stampedByChannel?.[c] ?? 0)}`);
+  const split = present.map((c) => `${channelLabel(c)} ${channelFigure(totals.byChannel[c], stampedOf(totals, c))}`);
   if (split.length) lines.push(`- By channel: ${split.join(', ')}`);
   const touchUps = present.filter((c) => (totals.humanTouchUps?.[c] ?? 0) > 0).map((c) => `${channelLabel(c)} ${totals.humanTouchUps[c]}`);
   if (touchUps.length) lines.push(`- Human touch-ups on agent PRs: ${touchUps.join(', ')}`);
