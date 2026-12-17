@@ -21,6 +21,11 @@
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
+ *     comparison: { since, weeks: [week], handsOnHours,                         // see comparisonOf
+ *                   channels: [{ channel, ...figures }], total: { ...figures } },
+ *       // figures: merged, stamped, perWeek, medianPrTimeHours, medianLeadTimeHours,
+ *       //          issueClosingShare, the RATE_FIELDS rates, prsPerHandsOnHour, tokensPerPr
+ *       // channels: those with a merged PR in the period, in CHANNELS order
  *   }
  *
  * Quality signals and their rates are defined in quality.mjs. Hands-on hours, leverage and cost
@@ -49,7 +54,8 @@ import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekR
 import { archonWorktreeRepo } from './archon.mjs';
 import { effortOf } from './effort.mjs';
 import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
-import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
+import { ARCHON_ADOPTED } from './events.mjs';
+import { CHANNELS, channelOf, qualityFlags, qualityRates, RATE_FIELDS } from './quality.mjs';
 
 /** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
 function linkageSummary(prs) {
@@ -304,6 +310,45 @@ function datedEvents(events, from, to) {
     .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
 }
 
+/**
+ * The same-period comparison: every channel measured over the same weeks, the whole ISO weeks
+ * that start on or after Archon was adopted (the `archon` entry's date in events.yaml, or
+ * ARCHON_ADOPTED when it has none). The week Archon arrived in is left out, because part of it
+ * came before. See the model notes at the top for the shape.
+ */
+function comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate }) {
+  const since = events.find((e) => e.channel === 'archon' && e.date !== null)?.date ?? ARCHON_ADOPTED;
+  const periodWeeks = weeks.filter((w) => w.start >= since);
+  const inPeriod = new Set(periodWeeks.map((w) => w.week));
+  const periodRows = rows.filter((r) => inPeriod.has(r.week));
+  const periodConfig = { ...config, baseline: periodWeeks.length ? periodWeeks[0].start : since };
+  const effort = effortOf({ prs: periodRows, sessions, archonRuns, archonProblem, config: periodConfig, todayDate });
+  const quality = qualityRates(periodRows, []);
+  const figures = (prs, rates, leverage) => ({
+    merged: prs.length,
+    stamped: prs.filter((pr) => pr.confidence === Confidence.STAMPED).length,
+    perWeek: periodWeeks.length ? prs.length / periodWeeks.length : null,
+    medianPrTimeHours: median(prs.map((pr) => pr.prTimeHours)),
+    medianLeadTimeHours: linkageSummary(prs).medianLeadTimeHours,
+    issueClosingShare: prs.length ? linkageSummary(prs).issueClosingPrs / prs.length : null,
+    ...Object.fromEntries(RATE_FIELDS.map(({ key }) => [key, rates[key]])),
+    prsPerHandsOnHour: leverage.prsPerHandsOnHour,
+    tokensPerPr: leverage.tokensPerPr,
+  });
+  const channels = quality.channels.map((rates) => {
+    const prs = periodRows.filter((r) => r.channel === rates.channel);
+    const leverage = effort.channels.find((c) => c.channel === rates.channel);
+    return { channel: rates.channel, ...figures(prs, rates, leverage) };
+  });
+  return {
+    since,
+    weeks: periodWeeks.map((w) => w.week),
+    handsOnHours: effort.handsOnHours,
+    channels,
+    total: figures(periodRows, quality.totals, effort.total),
+  };
+}
+
 export function analyze({
   prs,
   commits = [],
@@ -395,6 +440,7 @@ export function analyze({
         });
 
   const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
+  const comparison = comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate });
 
   return {
     range: { from, to: todayDate, timeZone },
@@ -420,5 +466,6 @@ export function analyze({
     prs: rows,
     quality: qualityRates(rows, weeks),
     effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
+    comparison,
   };
 }
