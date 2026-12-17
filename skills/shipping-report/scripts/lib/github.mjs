@@ -5,6 +5,10 @@
  * most 1,000 results per query, so a month that reports more than that is split in half, and
  * halved again, until each query fits.
  *
+ * Each PR record carries `closingIssues`: the issues GitHub links as closed by the PR, each with
+ * when it was opened and when it was last reopened, so the analyzer can measure lead time and
+ * flag a reopened issue.
+ *
  * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake.
  */
 
@@ -15,6 +19,8 @@ import { exclusionReason } from './filters.mjs';
 
 export const SEARCH_CAP = 1000;
 const PAGE_SIZE = 100;
+/** Closing issues read per PR. A PR linking more than this records only the first ones. */
+export const CLOSING_ISSUES_LIMIT = 25;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 const QUERY = `query($q: String!, $after: String) {
@@ -26,6 +32,13 @@ const QUERY = `query($q: String!, $after: String) {
         number title url createdAt mergedAt
         headRepository { nameWithOwner }
         repository { nameWithOwner isFork parent { nameWithOwner } }
+        closingIssuesReferences(first: ${CLOSING_ISSUES_LIMIT}) {
+          nodes {
+            number url createdAt
+            repository { nameWithOwner }
+            timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } }
+          }
+        }
       }
     }
   }
@@ -59,6 +72,18 @@ function toRecord(node) {
     headRepo: node.headRepository?.nameWithOwner ?? null,
     baseIsFork: node.repository.isFork === true,
     baseParent: node.repository.parent?.nameWithOwner ?? null,
+    closingIssues: (node.closingIssuesReferences?.nodes ?? []).filter(Boolean).map(toIssue),
+  };
+}
+
+/** A closing issue: where it lives, when it was opened, and when it was last reopened (or null). */
+function toIssue(issue) {
+  return {
+    repo: issue.repository.nameWithOwner,
+    number: issue.number,
+    url: issue.url,
+    createdAt: issue.createdAt,
+    reopenedAt: issue.timelineItems?.nodes?.at(-1)?.createdAt ?? null,
   };
 }
 
