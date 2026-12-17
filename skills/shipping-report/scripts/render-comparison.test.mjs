@@ -3,29 +3,7 @@ import { describe, it } from 'node:test';
 
 import { analyze } from './lib/analyze.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
-
-const config = { baseline: '2026-09-28', exclude: [], timeZone: 'UTC' };
-const ARCHON = { name: 'Archon adopted', date: '2026-10-09', channel: 'archon' };
-const FACTORY = { name: 'Software Factory adopted', date: null, channel: 'factory' };
-
-let next = 1;
-function pr(mergedAt, extra = {}) {
-  const number = next++;
-  const repo = extra.repo ?? 'acme/app';
-  return {
-    id: `${repo}#${number}`,
-    repo,
-    number,
-    title: `PR ${number}`,
-    url: `https://github.com/${repo}/pull/${number}`,
-    createdAt: mergedAt.replace(/T\d\d/, 'T00'),
-    mergedAt,
-    headRepo: repo,
-    baseIsFork: false,
-    baseParent: null,
-    ...extra,
-  };
-}
+import { ARCHON, config, FACTORY, pr, stamped } from './comparison-fixtures.mjs';
 
 /** A model with PRs, quality detail, sessions and Archon runs, so every chart on the page is drawn. */
 function fullModel(extra = {}) {
@@ -77,8 +55,6 @@ function section(html, heading) {
   return html.slice(start, end === -1 ? undefined : end);
 }
 
-const stampedVia = (channel) => ({ commits: [{ trailers: [{ key: 'Shipped-Via', value: channel }] }] });
-
 describe('renderHtml: Software Factory', () => {
   it('shows the "no runs yet" placeholder while nothing matches', () => {
     const html = renderHtml(fullModel());
@@ -114,7 +90,7 @@ describe('renderHtml: Software Factory', () => {
 describe('renderHtml: limitations', () => {
   it('states each limitation, with the inferred share and the Archon match rate', () => {
     const model = fullModel({
-      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-14T10:00:00Z', { ...stampedVia('archon') }), pr('2026-10-15T10:00:00Z', { headRef: 'feat/issue-4' })],
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-14T10:00:00Z', { ...stamped('archon') }), pr('2026-10-15T10:00:00Z', { headRef: 'feat/issue-4' })],
       archonRuns: [
         { id: 'a', repo: 'acme/app', workflow: 'x:implement', status: 'completed', ticket: 4, startedAt: '2026-10-14T08:00:00Z' },
         { id: 'b', repo: 'acme/app', workflow: 'x:implement', status: 'completed', ticket: 99, startedAt: '2026-10-14T08:00:00Z' },
@@ -137,7 +113,7 @@ describe('renderHtml: limitations', () => {
 describe('renderHtml: same-period comparison', () => {
   it('compares the channels over the weeks since Archon was adopted', () => {
     const model = fullModel({
-      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stampedVia('archon')), pr('2026-10-14T10:00:00Z'), pr('2026-10-20T10:00:00Z')],
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stamped('archon')), pr('2026-10-14T10:00:00Z'), pr('2026-10-20T10:00:00Z')],
     });
     const view = section(renderHtml(model), 'Did Archon help?');
     assert.match(view, /2 weeks from 2026-10-12 to 2026-10-25/);
@@ -193,7 +169,7 @@ describe('renderHtml: weekly factory tokens', () => {
 describe('renderMarkdown: comparison and factory', () => {
   it('gives each channel’s merged PRs a week over the comparison weeks, and the factory state', () => {
     const model = fullModel({
-      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stampedVia('archon')), pr('2026-10-14T10:00:00Z'), pr('2026-10-20T10:00:00Z')],
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stamped('archon')), pr('2026-10-14T10:00:00Z'), pr('2026-10-20T10:00:00Z')],
     });
     const summary = renderMarkdown(model);
     assert.match(summary, /^- Since Archon, same 2 weeks from 2026-10-12: merged PRs a week by channel: archon 0\.5, local \(terminal or Quay\) 1\.0$/m);

@@ -2,29 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { analyze } from './lib/analyze.mjs';
-
-const config = { baseline: '2026-09-28', exclude: [], timeZone: 'UTC' };
-const ARCHON = { name: 'Archon adopted', date: '2026-10-09', channel: 'archon' };
-const FACTORY = { name: 'Software Factory adopted', date: null, channel: 'factory' };
-
-let next = 1;
-function pr(mergedAt, extra = {}) {
-  const number = next++;
-  const repo = extra.repo ?? 'acme/app';
-  return {
-    id: `${repo}#${number}`,
-    repo,
-    number,
-    title: `PR ${number}`,
-    url: `https://github.com/${repo}/pull/${number}`,
-    createdAt: mergedAt.replace(/T\d\d/, 'T00'),
-    mergedAt,
-    headRepo: repo,
-    baseIsFork: false,
-    baseParent: null,
-    ...extra,
-  };
-}
+import { ARCHON, config, FACTORY, pr, stamped } from './comparison-fixtures.mjs';
 
 describe('analyze: events', () => {
   it('puts each dated event in the range on the model with its week, and leaves undated ones out', () => {
@@ -53,9 +31,6 @@ describe('analyze: events', () => {
     );
   });
 });
-
-/** A commit stamped with a channel by the stamp hook. */
-const stamped = (channel) => ({ commits: [{ trailers: [{ key: 'Shipped-Via', value: channel }] }] });
 
 describe('analyze: same-period comparison', () => {
   // ISO weeks: W40 starts 2026-09-28, W41 2026-10-05 (holds the adoption, a Friday),
