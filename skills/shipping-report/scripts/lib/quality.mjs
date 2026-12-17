@@ -6,9 +6,12 @@
  *   { author, body, mergeCommit, files: [path], commitMessages: [text],
  *     reviews: [{ author, state, submittedAt }], failedChecks: [{ name, conclusion, completedAt }] }
  *
- * - Revert: a later-merged PR that is a revert (its title starts with "Revert", or one of its
- *   commits says "This reverts commit") and that names the PR (`#N` in the same repo,
- *   `owner/repo#N`, or its GitHub URL) or the PR's merge commit (seven or more leading hex digits).
+ * - Revert: a later revert that names the PR (`#N` in the same repo, `owner/repo#N`, or its GitHub
+ *   URL) or the PR's merge commit (seven or more leading hex digits). A revert is either a merged
+ *   PR whose title starts with "Revert" or one of whose commits says "This reverts commit", or a
+ *   revert commit found on a default branch (see github-quality.mjs fetchRevertCommits). A commit
+ *   that is a counted PR's merge commit, or whose message matches a commit inside a counted PR in
+ *   the same repo, is left out, so a revert PR is counted once however it was merged.
  * - Follow-up: a `fix:` PR (conventional-commit title, scope and `!` allowed) in the same repo,
  *   merged after the PR and no more than FOLLOW_UP_DAYS calendar days later in the report's time
  *   zone, that touches one of the PR's files or names an issue the PR closes.
@@ -56,9 +59,24 @@ function textsOf(pr) {
   return [pr.title ?? '', q.body ?? '', ...(q.commitMessages ?? [])].map(String);
 }
 
-function isRevert(pr) {
-  const texts = textsOf(pr);
+function isRevert(texts) {
   return REVERT_TITLE.test(texts[0]) || texts.some((t) => REVERT_COMMIT.test(t));
+}
+
+/**
+ * Every revert as `{ id, repo, ms, texts }`, oldest first: the counted PRs that are reverts and
+ * the revert commits pushed straight to a branch.
+ */
+function revertsOf(ordered, commits) {
+  const prMerges = new Set(ordered.map((p) => String(p.quality?.mergeCommit ?? '').toLowerCase()).filter(Boolean));
+  const commitKey = (repo, message) => `${repo.toLowerCase()}\n${String(message).trim()}`;
+  const prCommits = new Set(ordered.flatMap((p) => (p.quality?.commitMessages ?? []).map((m) => commitKey(p.repo, m))));
+  const fromPrs = ordered.map((p) => ({ id: p.id, repo: p.repo, ms: p.mergedMs, texts: textsOf(p) }));
+  const fromCommits = commits
+    .filter((c) => !prMerges.has(String(c.sha).toLowerCase()) && !prCommits.has(commitKey(c.repo, c.message ?? '')))
+    .map((c) => ({ id: c.id, repo: c.repo, ms: parseTimestamp(c.committedAt), texts: [String(c.message ?? '')] }))
+    .filter((c) => c.ms !== null);
+  return [...fromPrs, ...fromCommits].filter((r) => isRevert(r.texts)).sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id));
 }
 
 function escapeRegExp(text) {
@@ -120,17 +138,19 @@ function failedChecks(pr) {
 }
 
 /**
- * Per-PR flags for `counted` (each with repo, number, mergedMs, mergedDate, quality). Returns a Map from PR id
- * to `{ revertedBy, followUps, reviewRounds, failedChecks }`, ids in merge order.
+ * Per-PR flags for `counted` (each with repo, number, mergedMs, mergedDate, quality), given the
+ * revert `commits` found on default branches (each with id, repo, sha, committedAt, message).
+ * Returns a Map from PR id to `{ revertedBy, followUps, reviewRounds, failedChecks }`. revertedBy
+ * holds revert PR and commit ids, oldest first; followUps holds PR ids in merge order.
  */
-export function qualityFlags(counted) {
+export function qualityFlags(counted, commits = []) {
   const ordered = [...counted].sort((a, b) => a.mergedMs - b.mergedMs || a.id.localeCompare(b.id));
-  const reverts = ordered.filter(isRevert);
+  const reverts = revertsOf(ordered, commits);
   const fixes = ordered.filter((p) => FIX_TITLE.test(p.title ?? ''));
   const flags = new Map();
   for (const pr of ordered) {
     const revertedBy = reverts
-      .filter((r) => r.id !== pr.id && r.mergedMs > pr.mergedMs && mentions(textsOf(r), r.repo, pr))
+      .filter((r) => r.id !== pr.id && r.ms > pr.mergedMs && mentions(r.texts, r.repo, pr))
       .map((r) => r.id);
     const followUps = fixes.filter((f) => isFollowUp(f, pr)).map((f) => f.id);
     flags.set(pr.id, { revertedBy, followUps, reviewRounds: reviewRounds(pr), failedChecks: failedChecks(pr) });

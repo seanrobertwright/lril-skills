@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { addQuality } from './lib/github-quality.mjs';
+import { addQuality, fetchRevertCommits } from './lib/github-quality.mjs';
 
 /** A stored PR as the GitHub search reader returns it. */
 function storedPr(number, extra = {}) {
@@ -103,5 +103,41 @@ describe('addQuality', () => {
     const [pr] = addQuality({ prs: [storedPr(7)], stored: [], run, log: (m) => logs.push(m) });
     assert.equal(pr.quality, undefined);
     assert.match(logs.join('\n'), /acme\/app#7: no quality detail \(gh api graphql failed: Could not resolve to a Repository\)/);
+  });
+});
+
+/** The shape `gh api search/commits` returns, recorded from a real response and trimmed. */
+function commitPage(items, total = items.length) {
+  return JSON.stringify({ total_count: total, incomplete_results: false, items });
+}
+
+function commitItem(sha, repo, date, message) {
+  return { sha, repository: { full_name: repo }, commit: { message, committer: { date } } };
+}
+
+describe('fetchRevertCommits', () => {
+  const config = { baseline: '2026-03-01', exclude: [], timeZone: 'UTC' };
+
+  it('searches the user\'s revert commits over the report range and normalises them', () => {
+    const item = commitItem('2f11974', 'acme/app', '2026-03-23T15:24:14.000-04:00', 'Revert "feat"\n\nThis reverts commit c45c68e.');
+    const { run, calls } = fakeGh(() => commitPage([item]));
+    const { commits } = fetchRevertCommits({ config, todayDate: '2026-03-31', run, login: 'me' });
+    assert.deepEqual(commits, [
+      { id: 'acme/app@2f11974', repo: 'acme/app', sha: '2f11974', committedAt: '2026-03-23T15:24:14.000-04:00', message: 'Revert "feat"\n\nThis reverts commit c45c68e.' },
+    ]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].slice(0, 3), ['api', '-X', 'GET']);
+    assert.ok(calls[0].includes('search/commits'));
+    assert.ok(calls[0].includes('q=author:me "This reverts commit" committer-date:2026-02-28..2026-04-01'));
+  });
+
+  it('reads every page, and drops commits in excluded repos', () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => commitItem(`a${i}`, 'acme/app', '2026-03-02T00:00:00Z', 'This reverts commit 1234567.'));
+    const page2 = [commitItem('b0', 'acme/sandbox', '2026-03-02T00:00:00Z', 'This reverts commit 1234567.')];
+    const { run, calls } = fakeGh((args) => (args.includes('page=1') ? commitPage(page1, 101) : commitPage(page2, 101)));
+    const { commits } = fetchRevertCommits({ config: { ...config, exclude: ['acme/sandbox'] }, todayDate: '2026-03-31', run, login: 'me' });
+    assert.equal(calls.length, 2);
+    assert.equal(commits.length, 100);
+    assert.ok(commits.every((c) => c.repo === 'acme/app'));
   });
 });

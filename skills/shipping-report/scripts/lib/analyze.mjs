@@ -1,6 +1,6 @@
 /**
- * The analyzer: a pure function from a snapshot of stored PRs plus the config to a report model.
- * It reads no files and no clock; `todayDate` is passed in.
+ * The analyzer: a pure function from a snapshot of stored PRs and revert commits plus the config
+ * to a report model. It reads no files and no clock; `todayDate` is passed in.
  *
  * Report model:
  *   {
@@ -10,6 +10,7 @@
  *     weeks:  [{ week, start, merged, medianPrTimeHours }],   // every ISO week in range, oldest first
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours, channel,
  *               revertedBy, followUps, reviewRounds, failedChecks }],  // newest first
+ *               // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *   }
  *
@@ -30,7 +31,7 @@ export function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-export function analyze({ prs, config, todayDate }) {
+export function analyze({ prs, commits = [], config, todayDate }) {
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
   const counted = [];
@@ -72,7 +73,10 @@ export function analyze({ prs, config, todayDate }) {
   const firstMerge = counted.length ? counted[counted.length - 1].mergedDate : null;
   const from = firstMerge && firstMerge > baseline ? firstMerge : baseline;
 
-  const flags = qualityFlags(counted);
+  const flags = qualityFlags(
+    counted,
+    commits.filter((c) => !exclusionReason(c, config)),
+  );
 
   const byWeek = new Map();
   for (const pr of counted) {

@@ -33,7 +33,11 @@ The script:
 - reads the quality detail of each PR that has none stored yet (one GitHub call per PR): body,
   merge commit, files, commit messages, reviews and failed CI check runs. A PR whose detail cannot
   be read is named on stderr and reported without it
-- stores the PRs in `~/.productivity/prs.jsonl`
+- searches GitHub's commit search once for the user's revert commits ("This reverts commit") in
+  the same date range, so a revert pushed straight to a default branch is seen. If that search
+  fails, the reason goes to stderr and the revert commits stored before are used
+- stores the PRs in `~/.productivity/prs.jsonl` and the revert commits in
+  `~/.productivity/revert-commits.jsonl`
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
@@ -60,10 +64,10 @@ Do not add numbers of your own. Everything the user sees comes from the script.
 The dashboard's Quality section shows these per channel and per week, so that shipping fast with
 poor results does not look like success:
 
-- **Reverted**: share of merged PRs that a later-merged revert PR, or a revert commit inside
-  one, names by PR number, URL or merge commit. Revert commits pushed straight to a branch are not
-  seen. A revert is a PR whose title starts with "Revert" or whose commit says "This
-  reverts commit".
+- **Reverted**: share of merged PRs that a later revert names by PR number, URL or merge commit.
+  A revert is a merged PR whose title starts with "Revert" or whose commit says "This reverts
+  commit", or a revert commit on a default branch. GitHub's commit search covers default branches
+  only, so a revert commit on another branch counts only once it arrives in a merged PR.
 - **Followed up**: share of merged PRs that a `fix:` PR in the same repo, merged within 14 days,
   touches the same files as, or names an issue the PR closes. The latest 14 days are not final.
 - **Review rounds per PR** and **failed CI runs per PR**: reviews by anyone but the author, and

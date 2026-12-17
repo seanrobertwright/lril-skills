@@ -203,7 +203,7 @@ function qualitySection(quality) {
     .map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td>${rateCells(w)}</tr>`)
     .join('');
   return `<h2>Quality</h2>
-<p class="note">Reverted: a later-merged revert PR, or a revert commit inside one, names the PR or its merge commit. Followed up: a fix: PR within ${esc(quality.followUpDays)} days, in the same repo, touches the same files or names an issue the PR closes, so the latest ${esc(quality.followUpDays)} days are not final yet. Review rounds and failed CI check runs count only those before the merge, over the ${esc(quality.totals.detailed)} of ${esc(quality.totals.merged)} PRs whose detail was fetched.</p>
+<p class="note">Reverted: a later revert PR, or a revert commit in a merged PR or on a default branch, names the PR or its merge commit. Followed up: a fix: PR within ${esc(quality.followUpDays)} days, in the same repo, touches the same files or names an issue the PR closes, so the latest ${esc(quality.followUpDays)} days are not final yet. Review rounds and failed CI check runs count only those before the merge, over the ${esc(quality.totals.detailed)} of ${esc(quality.totals.merged)} PRs whose detail was fetched.</p>
 <h3>By channel</h3>
 <table><thead><tr><th scope="col">Channel</th>${RATE_HEADERS}</tr></thead><tbody>${channelRows}</tbody></table>
 <details>

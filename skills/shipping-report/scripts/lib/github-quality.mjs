@@ -7,10 +7,15 @@
  * per commit, RUNS per suite); anything past that is not seen. Check runs are filtered on GitHub's
  * side to completed runs with a failing conclusion.
  *
+ * It also finds revert commits pushed straight to a branch (fetchRevertCommits), which no merged
+ * PR carries.
+ *
  * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake.
  */
 
-import { ghRunner } from './github.mjs';
+import { addDays } from './dates.mjs';
+import { exclusionReason } from './filters.mjs';
+import { ghRunner, SEARCH_CAP } from './github.mjs';
 
 const FILES = 100;
 const REVIEWS = 100;
@@ -91,4 +96,36 @@ export function addQuality({ prs, stored, run = ghRunner, log = () => {} }) {
       return pr;
     }
   });
+}
+
+const COMMIT_PAGE = 100;
+
+/**
+ * Revert commits by `login` committed from the baseline through `todayDate`, as
+ * `{ id: 'owner/repo@sha', repo, sha, committedAt, message }`, minus excluded repos. GitHub's
+ * commit search covers default branches only, which is where a revert pushed without a PR lands.
+ * Like the PR search, the range runs one day wider on each side, because GitHub's dates are UTC.
+ * GitHub returns at most SEARCH_CAP results; `truncated` is true when more matched.
+ */
+export function fetchRevertCommits({ config, todayDate, run = ghRunner, login }) {
+  const q = `author:${login} "This reverts commit" committer-date:${addDays(config.baseline, -1)}..${addDays(todayDate, 1)}`;
+  const items = [];
+  let total = 0;
+  for (let page = 1; (page - 1) * COMMIT_PAGE < SEARCH_CAP; page += 1) {
+    const body = JSON.parse(run(['api', '-X', 'GET', 'search/commits', '-f', `q=${q}`, '-f', `per_page=${COMMIT_PAGE}`, '-f', `page=${page}`]));
+    const pageItems = body.items ?? [];
+    total = body.total_count ?? 0;
+    items.push(...pageItems);
+    if (pageItems.length < COMMIT_PAGE || items.length >= total) break;
+  }
+  const commits = items
+    .map((item) => ({
+      id: `${item.repository.full_name}@${item.sha}`,
+      repo: item.repository.full_name,
+      sha: item.sha,
+      committedAt: item.commit?.committer?.date ?? null,
+      message: item.commit?.message ?? '',
+    }))
+    .filter((c) => !exclusionReason(c, config));
+  return { commits, truncated: total > items.length };
 }

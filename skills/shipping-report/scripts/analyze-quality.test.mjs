@@ -75,6 +75,48 @@ describe('analyze: reverts', () => {
   });
 });
 
+/** A revert commit found on a default branch, as the commit search reader stores it. */
+function revertCommit(repo, sha, committedAt, message) {
+  return { id: `${repo}@${sha}`, repo, sha, committedAt, message };
+}
+
+describe('analyze: revert commits pushed straight to a branch', () => {
+  it('flags a PR that a later revert commit names by number or merge commit', () => {
+    const byNumber1 = pr('2026-03-03', { number: 1, title: 'Add search (#1)' });
+    const byOid = pr('2026-03-03', { number: 2, quality: quality({ mergeCommit: 'c45c68e82bd7cb9e3d70f7734de282cb3a86c1bf' }) });
+    const commits = [
+      revertCommit('acme/app', 'aaa1111', '2026-03-04T09:00:00Z', 'Revert "Add search (#1)"\n\nThis reverts commit 1234567.'),
+      revertCommit('acme/app', 'bbb2222', '2026-03-04T10:00:00-05:00', 'Revert "x"\n\nThis reverts commit c45c68e82bd7cb9e3d70f7734de282cb3a86c1bf.'),
+    ];
+    const model = analyze({ config, todayDate: '2026-03-20', prs: [byNumber1, byOid], commits });
+    assert.deepEqual(byNumber(model, 1).revertedBy, ['acme/app@aaa1111']);
+    assert.deepEqual(byNumber(model, 2).revertedBy, ['acme/app@bbb2222']);
+    assert.equal(model.quality.totals.revertRate, 1);
+  });
+
+  it('ignores a revert commit from before the merge, one that is not a revert, one in an excluded repo, and one already inside a counted PR', () => {
+    const original = pr('2026-03-03', { number: 1 });
+    const revertPr = pr('2026-03-05', {
+      number: 2,
+      title: 'Revert "PR 1"',
+      quality: quality({
+        body: 'Reverts #1',
+        mergeCommit: 'ddd4444000000000000000000000000000000000',
+        commitMessages: ['Revert "PR 1 (#1)"\n\nThis reverts commit 7654321.'],
+      }),
+    });
+    const commits = [
+      revertCommit('acme/app', 'aaa1111', '2026-03-02T09:00:00Z', 'Revert "PR 1 (#1)"\n\nThis reverts commit 1234567.'),
+      revertCommit('acme/app', 'bbb2222', '2026-03-04T09:00:00Z', 'docs: mention #1'),
+      revertCommit('acme/sandbox', 'ccc3333', '2026-03-04T09:00:00Z', 'Revert acme/app#1\n\nThis reverts commit 1234567.'),
+      revertCommit('acme/app', 'ddd4444000000000000000000000000000000000', '2026-03-05T12:00:00Z', 'Revert "PR 1" (#2)\n\nThis reverts commit 1234567.'),
+      revertCommit('acme/app', 'eee5555', '2026-03-05T11:00:00Z', 'Revert "PR 1 (#1)"\n\nThis reverts commit 7654321.'),
+    ];
+    const model = analyze({ config: { ...config, exclude: ['acme/sandbox'] }, todayDate: '2026-03-20', prs: [original, revertPr], commits });
+    assert.deepEqual(byNumber(model, 1).revertedBy, ['acme/app#2']);
+  });
+});
+
 describe('analyze: follow-ups', () => {
   it('flags a PR when a fix: PR touching the same files merges 14 days later, not 15', () => {
     const files = ['src/search.js', 'README.md'];

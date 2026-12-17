@@ -25,10 +25,13 @@ function writeConfig(dir, config) {
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config));
 }
 
-function fakeGh(calls = []) {
+function fakeGh(calls = [], revertCommits = []) {
   return (args) => {
     calls.push(args);
     if (args[0] === 'api' && args[1] === 'user') return 'me\n';
+    if (args.includes('search/commits')) {
+      return JSON.stringify({ total_count: revertCommits.length, incomplete_results: false, items: revertCommits });
+    }
     if (args.some((a) => a.startsWith('number='))) {
       const pullRequest = {
         author: { login: 'me' },
@@ -92,6 +95,22 @@ describe('main', () => {
       assert.equal(detailCalls(), 1);
       main([], opts);
       assert.equal(detailCalls(), 1);
+    }));
+
+  it('stores revert commits pushed straight to a branch and reports them, offline too', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const revert = {
+        sha: 'feed123',
+        repository: { full_name: 'acme/app' },
+        commit: { message: 'Revert "bold (#7)"\n\nThis reverts commit 1234567.', committer: { date: '2026-03-03T00:00:00Z' } },
+      };
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, run: fakeGh([], [revert]), nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} };
+      const online = main([], opts);
+      assert.deepEqual(online.model.prs[0].revertedBy, ['acme/app@feed123']);
+      const offline = main(['--offline'], opts);
+      assert.deepEqual(offline.model.prs[0].revertedBy, ['acme/app@feed123']);
+      assert.match(offline.summary, /- Quality: 100% reverted/);
     }));
 
   it('creates the default config on first run', () =>
