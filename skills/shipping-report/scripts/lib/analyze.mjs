@@ -36,6 +36,7 @@
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { exclusionReason } from './filters.mjs';
+import { directPushes } from './pushes.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 import { lineCountGlobs, volumeCounter } from './volume.mjs';
 
@@ -222,7 +223,7 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, commits = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
+export function analyze({ prs, commits = [], pushes = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
   const lineCountExclude = lineCountGlobs(config);
@@ -304,6 +305,11 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
           };
         });
 
+  const mergeCommits = new Set(
+    counted.map((pr) => String(pr.quality?.mergeCommit ?? '').toLowerCase()).filter(Boolean),
+  );
+  const pushBucket = directPushes({ pushes, config, mergeCommits, range: { from, to: todayDate }, weeks });
+
   const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
 
   return {
@@ -326,5 +332,6 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
     prs: rows,
     lineCounts: { exclude: lineCountExclude, measuredPrs: rows.filter((pr) => pr.volume !== null).length },
     quality: qualityRates(rows, weeks),
+    pushes: pushBucket,
   };
 }

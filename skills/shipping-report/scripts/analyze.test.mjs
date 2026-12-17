@@ -477,3 +477,73 @@ describe('volume', () => {
     assert.equal(model.lineCounts.measuredPrs, 0);
   });
 });
+
+describe('direct pushes', () => {
+  /** A commit pushed straight to a default branch, as the GitHub push reader stores it. */
+  function push(repo, sha, committedAt, message = `chore: ${sha}`) {
+    return { id: `${repo}@${sha}`, repo, sha, committedAt, message, url: `https://github.com/${repo}/commit/${sha}` };
+  }
+
+  const prs = [
+    pr('2026-03-02T00:00:00Z', '2026-03-02T05:00:00Z', {
+      quality: { author: 'me', body: '', mergeCommit: 'aaaa1111', files: ['a.js'], commitMessages: [], reviews: [], failedChecks: [] },
+    }),
+    pr('2026-03-09T00:00:00Z', '2026-03-10T00:00:00Z'),
+  ];
+
+  it('reports direct pushes in their own bucket and changes no PR metric', () => {
+    const pushes = [
+      push('acme/app', 'b1', '2026-03-03T10:00:00Z', 'fix: typo\n\nbody'),
+      push('acme/app', 'b2', '2026-03-10T10:00:00Z'),
+      push('acme/tool', 'c1', '2026-03-11T10:00:00Z'),
+    ];
+    const without = analyze({ config, todayDate: '2026-03-15', prs });
+    const withPushes = analyze({ config, todayDate: '2026-03-15', prs, pushes });
+    for (const key of ['range', 'totals', 'weeks', 'prs', 'quality', 'archon', 'lineCounts']) {
+      assert.deepEqual(withPushes[key], without[key], `${key} must not change`);
+    }
+    assert.equal(withPushes.pushes.total, 3);
+    assert.deepEqual(withPushes.pushes.weeks.map(({ week, start, pushes: n }) => ({ week, start, pushes: n })), [
+      { week: '2026-W10', start: '2026-03-02', pushes: 1 },
+      { week: '2026-W11', start: '2026-03-09', pushes: 2 },
+    ]);
+    assert.deepEqual(withPushes.pushes.repos, [
+      { repo: 'acme/app', pushes: 2 },
+      { repo: 'acme/tool', pushes: 1 },
+    ]);
+    assert.deepEqual(withPushes.pushes.recent[2], {
+      id: 'acme/app@b1',
+      repo: 'acme/app',
+      sha: 'b1',
+      url: 'https://github.com/acme/app/commit/b1',
+      title: 'fix: typo',
+      committedAt: '2026-03-03T10:00:00Z',
+      date: '2026-03-03',
+    });
+    assert.deepEqual(withPushes.pushes.recent.map((p) => p.id), ['acme/tool@c1', 'acme/app@b2', 'acme/app@b1']);
+  });
+
+  it("does not count a counted PR's merge commit as a direct push", () => {
+    const model = analyze({ config, todayDate: '2026-03-15', prs, pushes: [push('acme/app', 'aaaa1111', '2026-03-02T05:00:00Z')] });
+    assert.equal(model.pushes.total, 0);
+    assert.equal(model.pushes.dropped['pull request merge'], 1);
+    assert.equal(model.totals.mergedPrs, 2);
+  });
+
+  it('leaves out pushes to excluded repos, outside the range, or with a bad timestamp', () => {
+    const model = analyze({
+      config,
+      todayDate: '2026-03-15',
+      prs,
+      pushes: [
+        push('Acme/Sandbox', 'd1', '2026-03-03T10:00:00Z'),
+        push('acme/app', 'd2', '2026-03-01T10:00:00Z'),
+        push('acme/app', 'd3', '2026-03-16T10:00:00Z'),
+        push('acme/app', 'd4', 'yesterday'),
+      ],
+    });
+    assert.equal(model.pushes.total, 0);
+    assert.deepEqual(model.pushes.dropped, { 'excluded repo': 1, 'pull request merge': 0, 'bad timestamp': 1, 'outside range': 2 });
+    assert.deepEqual(model.totals.dropped, analyze({ config, todayDate: '2026-03-15', prs }).totals.dropped);
+  });
+});
