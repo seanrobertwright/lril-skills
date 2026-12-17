@@ -14,14 +14,17 @@
  * split by channel: past local sessions cannot say which PR they drove (writing the ticket for an
  * Archon run is hands-on time too), so each channel's PRs are set against all the hands-on hours.
  *
- * Cost comes only from Archon run metadata, so only the archon channel has tokens; every other
- * channel's tokens are null (no record), not zero. The all-channels tokens per merged PR is null
- * when any merged PR is in a channel with no token record, so unknown cost is never read as zero. Every Archon run that started from the
- * baseline to today, outside excluded repos, is charged to the archon channel whatever its
- * workflow or status, so cancelled and failed runs count as waste. A run with no readable start
+ * Cost comes only from Archon run metadata, so only the archon channel has tokens, and the factory
+ * channel when a run matches the factory matcher (`isFactory`, see factory.mjs): factory runs'
+ * tokens go to factory and the rest to archon. Every other channel's tokens are null (no record),
+ * not zero, and so are factory's while no run matches. The all-channels tokens per merged PR is null
+ * when any merged PR is in a channel with no token record, so unknown cost is never read as zero.
+ * Every Archon run that started from the baseline to today, outside excluded repos, is charged
+ * to the archon channel (or factory, when it matches) whatever its other workflow details or its
+ * status, so cancelled and failed runs count as waste. A run with no readable start
  * time cannot be placed and is skipped. Tokens are input plus output; Archon's input total
  * already includes cache reads. Dollar figures are Archon's own per-run cost, an API-equivalent
- * figure, not real spend.
+ * figure, not real spend; the cost per merged archon PR leaves factory runs out.
  *
  * The wasted-run rate is cancelled plus failed runs over the runs that ended (completed,
  * cancelled or failed); a run still going has no outcome yet. Rates with nothing to divide by
@@ -74,10 +77,11 @@ const runTokens = (run) => (run.tokens ? run.tokens.input + run.tokens.output : 
 export const ARCHON_COST_KEYS = ['runs', 'wastedRuns', 'wastedRate', 'tokens', 'wastedTokens', 'costUsd', 'costPerPrUsd'];
 
 /** Archon's run count, wasted-run rate, tokens and API-equivalent cost. */
-function archonCost(runs, archonPrs) {
+function archonCost(runs, archonPrs, isFactory) {
   const ended = runs.filter((run) => ENDED.has(run.status));
   const wasted = ended.filter((run) => WASTED.has(run.status));
   const costUsd = runs.reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
+  const archonCostUsd = runs.filter((run) => !isFactory(run)).reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
   return {
     available: true,
     runs: ended.length,
@@ -86,7 +90,7 @@ function archonCost(runs, archonPrs) {
     tokens: runs.reduce((sum, run) => sum + runTokens(run), 0),
     wastedTokens: wasted.reduce((sum, run) => sum + runTokens(run), 0),
     costUsd,
-    costPerPrUsd: ratio(costUsd, archonPrs),
+    costPerPrUsd: ratio(archonCostUsd, archonPrs),
   };
 }
 
@@ -99,13 +103,20 @@ const UNREAD = { available: false, ...Object.fromEntries(ARCHON_COST_KEYS.map((k
  *     total: { merged, prsPerHandsOnHour, tokens, tokensPerPr },
  *     archon: { available, runs, wastedRuns, wastedRate, tokens, wastedTokens, costUsd, costPerPrUsd } }
  */
-export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate }) {
+export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate, isFactory = () => false }) {
   const hands = handsOn(sessions, config, todayDate);
   const merged = (channel) => prs.filter((pr) => pr.channel === channel).length;
-  const archon = archonProblem === null ? archonCost(archonRuns.filter((run) => runCounts(run, config, todayDate)), merged('archon')) : UNREAD;
+  const counted = archonRuns.filter((run) => runCounts(run, config, todayDate));
+  const archon = archonProblem === null ? archonCost(counted, merged('archon'), isFactory) : UNREAD;
+  const factoryRuns = counted.filter(isFactory);
+  const sumTokens = (runs) => runs.reduce((sum, run) => sum + runTokens(run), 0);
+  const channelTokens = {
+    archon: archon.available ? sumTokens(counted.filter((run) => !isFactory(run))) : null,
+    factory: archon.available && factoryRuns.length ? sumTokens(factoryRuns) : null,
+  };
   const channels = CHANNELS.map((channel) => {
     const n = merged(channel);
-    const tokens = channel === 'archon' ? archon.tokens : null;
+    const tokens = channelTokens[channel] ?? null;
     return {
       channel,
       merged: n,

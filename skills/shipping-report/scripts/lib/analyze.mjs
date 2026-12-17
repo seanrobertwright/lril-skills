@@ -26,6 +26,8 @@
  *       // figures: merged, stamped, perWeek, medianPrTimeHours, medianLeadTimeHours,
  *       //          issueClosingShare, the RATE_FIELDS rates, prsPerHandsOnHour, tokensPerPr
  *       // channels: those with a merged PR in the period, in CHANNELS order
+ *     factory: { configured, runs, mergedPrs, stampedPrs },  // runs: Archon runs in range the
+ *       // factory matcher (factory.mjs) matches; no runs and no merged PRs is "no runs yet"
  *   }
  *
  * Quality signals and their rates are defined in quality.mjs. Hands-on hours, leverage and cost
@@ -53,6 +55,7 @@
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { effortOf } from './effort.mjs';
+import { factoryConfigured, factoryMatcher } from './factory.mjs';
 import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
 import { ARCHON_ADOPTED } from './events.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates, RATE_FIELDS } from './quality.mjs';
@@ -123,9 +126,13 @@ function isCompletedImplementRun(run) {
   return run.status === 'completed' && isImplementRun(run) && Boolean(run.repo);
 }
 
-/** A completed implement run that names a ticket, the only kind of run that can match a PR. */
-function isMatchableRun(run) {
-  return isCompletedImplementRun(run) && Number.isInteger(run.ticket);
+/**
+ * A completed implement or factory run with a repo that names a ticket, the only kind of run
+ * that can match a PR.
+ */
+function isMatchableRun(run, isFactory) {
+  const kind = isImplementRun(run) || isFactory(run);
+  return run.status === 'completed' && kind && Boolean(run.repo) && Number.isInteger(run.ticket);
 }
 
 /** A repo name compared case-insensitively, as GitHub does. */
@@ -145,16 +152,16 @@ function archonTranscriptBranches(transcripts) {
   return keys;
 }
 
-/** Completed implement runs by `repo + ticket`, each with its start time. */
-function runsByTicket(archonRuns) {
+/** Matchable runs by `repo + ticket`, each with its start time and whether it is a factory run. */
+function runsByTicket(archonRuns, isFactory) {
   const index = new Map();
   for (const run of archonRuns) {
-    if (!isMatchableRun(run)) continue;
+    if (!isMatchableRun(run, isFactory)) continue;
     const startedMs = parseTimestamp(run.startedAt);
     if (startedMs === null) continue;
     const k = repoRefKey(run.repo, run.ticket);
     if (!index.has(k)) index.set(k, []);
-    index.get(k).push({ id: run.id, startedMs });
+    index.get(k).push({ id: run.id, startedMs, factory: isFactory(run) });
   }
   return index;
 }
@@ -170,15 +177,15 @@ function prTickets(pr) {
   return tickets;
 }
 
-/** Ids of the runs that match a PR by repo and ticket and started before it merged. */
+/** The runs (`{ id, factory }`) that match a PR by repo and ticket and started before it merged. */
 function matchingRuns(pr, mergedMs, runIndex) {
-  const ids = [];
+  const runs = [];
   for (const ticket of prTickets(pr)) {
     for (const run of runIndex.get(repoRefKey(pr.repo, ticket)) ?? []) {
-      if (run.startedMs <= mergedMs) ids.push(run.id);
+      if (run.startedMs <= mergedMs) runs.push(run);
     }
   }
-  return ids;
+  return runs;
 }
 
 /**
@@ -258,12 +265,14 @@ function inferChannel(pr, matchedRuns, evidence) {
 
 /**
  * An unstamped PR's channel and what it was inferred from, by the first rule that applies:
+ *   0. a factory run in the PR's repo matched its ticket  -> factory
  *   1. an Archon run in the PR's repo matched its ticket   -> archon
  *   2. an Archon-worktree transcript was on the PR's head  -> archon
  *   3. a `Claude-Session: claude.ai/code/...` trailer      -> cloud
  *   4. otherwise                                           -> local (terminal or Quay)
  */
 function inferredSource(pr, matchedRuns, { transcriptBranches }) {
+  if (matchedRuns.some((run) => run.factory)) return { channel: 'factory', inferredFrom: 'factory run' };
   if (matchedRuns.length) return { channel: 'archon', inferredFrom: 'archon run' };
   if (pr.headRef && transcriptBranches.has(repoRefKey(pr.repo, pr.headRef))) {
     return { channel: 'archon', inferredFrom: 'archon transcript' };
@@ -316,13 +325,13 @@ function datedEvents(events, from, to) {
  * ARCHON_ADOPTED when it has none). The week Archon arrived in is left out, because part of it
  * came before. See the model notes at the top for the shape.
  */
-function comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate }) {
+function comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate, isFactory }) {
   const since = events.find((e) => e.channel === 'archon' && e.date !== null)?.date ?? ARCHON_ADOPTED;
   const periodWeeks = weeks.filter((w) => w.start >= since);
   const inPeriod = new Set(periodWeeks.map((w) => w.week));
   const periodRows = rows.filter((r) => inPeriod.has(r.week));
   const periodConfig = { ...config, baseline: periodWeeks.length ? periodWeeks[0].start : since };
-  const effort = effortOf({ prs: periodRows, sessions, archonRuns, archonProblem, config: periodConfig, todayDate });
+  const effort = effortOf({ prs: periodRows, sessions, archonRuns, archonProblem, config: periodConfig, todayDate, isFactory });
   const quality = qualityRates(periodRows, []);
   const figures = (prs, rates, leverage) => ({
     merged: prs.length,
@@ -361,7 +370,8 @@ export function analyze({
   sessions = [],
 }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
-  const runIndex = runsByTicket(archonRuns);
+  const isFactory = factoryMatcher(config);
+  const runIndex = runsByTicket(archonRuns, isFactory);
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
   const counted = [];
@@ -384,7 +394,7 @@ export function analyze({
       continue;
     }
     const matchedRuns = matchingRuns(pr, merged, runIndex);
-    for (const id of matchedRuns) matchedIds.add(id);
+    for (const run of matchedRuns) matchedIds.add(run.id);
     counted.push({
       id: pr.id,
       repo: pr.repo,
@@ -440,7 +450,7 @@ export function analyze({
         });
 
   const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
-  const comparison = comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate });
+  const comparison = comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate, isFactory });
 
   return {
     range: { from, to: todayDate, timeZone },
@@ -465,7 +475,13 @@ export function analyze({
     },
     prs: rows,
     quality: qualityRates(rows, weeks),
-    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
+    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate, isFactory }),
     comparison,
+    factory: {
+      configured: factoryConfigured(config),
+      runs: archonRuns.filter((run) => isFactory(run) && runCounts(run, config, todayDate)).length,
+      mergedPrs: channelCounts(counted).factory,
+      stampedPrs: stampedByChannel.factory,
+    },
   };
 }

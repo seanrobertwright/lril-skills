@@ -121,3 +121,60 @@ describe('analyze: same-period comparison', () => {
     assert.deepEqual(model.comparison.channels, []);
   });
 });
+
+describe('analyze: Software Factory channel', () => {
+  const run = (extra) => ({
+    id: 'r1',
+    repo: 'acme/app',
+    workflow: 'octo/lril-sdlc:implement',
+    pack: 'octo.lril-sdlc',
+    status: 'completed',
+    ticket: 5,
+    startedAt: '2026-10-13T08:00:00Z',
+    tokens: { input: 900, output: 100 },
+    ...extra,
+  });
+  const closes5 = () => pr('2026-10-13T10:00:00Z', { closingIssues: [{ repo: 'acme/app', number: 5, createdAt: '2026-10-12T00:00:00Z' }] });
+
+  it('has no runs while no matcher is set, and Archon runs stay archon', () => {
+    const model = analyze({ config, todayDate: '2026-10-25', prs: [closes5()], events: [ARCHON], archonRuns: [run()] });
+    assert.deepEqual(model.factory, { configured: false, runs: 0, mergedPrs: 0, stampedPrs: 0 });
+    assert.equal(model.prs[0].channel, 'archon');
+  });
+
+  it('has no runs while the matcher matches nothing', () => {
+    const factoryConfig = { ...config, factory: { workflows: ['*:factory-*'] } };
+    const model = analyze({ config: factoryConfig, todayDate: '2026-10-25', prs: [closes5()], events: [ARCHON], archonRuns: [run()] });
+    assert.deepEqual(model.factory, { configured: true, runs: 0, mergedPrs: 0, stampedPrs: 0 });
+  });
+
+  it('counts a run whose workflow matches as factory, and infers its PR as factory', () => {
+    const factoryConfig = { ...config, factory: { workflows: ['*:factory-*'] } };
+    const model = analyze({
+      config: factoryConfig,
+      todayDate: '2026-10-25',
+      prs: [closes5()],
+      events: [ARCHON],
+      archonRuns: [run({ workflow: 'octo/sf:factory-build' }), run({ id: 'r2', ticket: 6, tokens: { input: 50, output: 50 } })],
+    });
+    assert.deepEqual(model.factory, { configured: true, runs: 1, mergedPrs: 1, stampedPrs: 0 });
+    assert.equal(model.prs[0].channel, 'factory');
+    assert.equal(model.prs[0].inferredFrom, 'factory run');
+    const tokens = Object.fromEntries(model.effort.channels.map((c) => [c.channel, c.tokens]));
+    assert.equal(tokens.factory, 1000);
+    assert.equal(tokens.archon, 100);
+    assert.equal(model.effort.archon.tokens, 1100, 'factory runs are still Archon runs');
+    assert.equal(model.comparison.channels[0].channel, 'factory');
+  });
+
+  it('matches on the pack name too', () => {
+    const factoryConfig = { ...config, factory: { packs: ['octo.lril-*'] } };
+    const model = analyze({ config: factoryConfig, todayDate: '2026-10-25', prs: [], events: [ARCHON], archonRuns: [run()] });
+    assert.equal(model.factory.runs, 1);
+  });
+
+  it('counts a stamped factory PR even with no runs', () => {
+    const model = analyze({ config, todayDate: '2026-10-25', prs: [pr('2026-10-13T10:00:00Z', stamped('factory'))], events: [ARCHON] });
+    assert.deepEqual(model.factory, { configured: false, runs: 0, mergedPrs: 1, stampedPrs: 1 });
+  });
+});
