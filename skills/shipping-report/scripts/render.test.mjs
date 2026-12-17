@@ -3,15 +3,35 @@ import { describe, it } from 'node:test';
 
 import { formatHours, renderHtml, renderMarkdown, safeHref, TABLE_LIMIT } from './lib/render.mjs';
 
-function model(prs = []) {
+const none = { factory: 0, archon: 0, cloud: 0, quay: 0, terminal: 0, local: 0 };
+
+function model(prs = [], extra = {}) {
   return {
     range: { from: '2026-03-02', to: '2026-03-15', timeZone: 'UTC' },
-    totals: { mergedPrs: prs.length, medianPrTimeHours: 5, weeks: 2, dropped: { 'excluded repo': 1, 'fork sync': 0 } },
+    totals: {
+      mergedPrs: prs.length,
+      medianPrTimeHours: 5,
+      byChannel: { ...none, archon: 2, local: 1 },
+      weeks: 2,
+      dropped: { 'excluded repo': 1, 'fork sync': 0 },
+    },
     weeks: [
-      { week: '2026-W10', start: '2026-03-02', merged: 3, medianPrTimeHours: 5 },
-      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null },
+      { week: '2026-W10', start: '2026-03-02', merged: 3, medianPrTimeHours: 5, byChannel: { ...none, archon: 2, local: 1 } },
+      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null, byChannel: { ...none } },
     ],
+    archon: {
+      available: true,
+      problem: null,
+      matchRate: {
+        repos: [
+          { repo: 'acme/app', completedRuns: 4, matchedRuns: 2, rate: 0.5 },
+          { repo: 'acme/<tool>', completedRuns: 1, matchedRuns: 1, rate: 1 },
+        ],
+        total: { completedRuns: 5, matchedRuns: 3, rate: 0.6 },
+      },
+    },
     prs,
+    ...extra,
   };
 }
 
@@ -26,6 +46,9 @@ function prRow(extra) {
     mergedDate: '2026-03-03',
     week: '2026-W10',
     prTimeHours: 5,
+    channel: 'archon',
+    inferredFrom: 'archon run',
+    confidence: 'inferred',
     ...extra,
   };
 }
@@ -69,6 +92,44 @@ describe('renderHtml', () => {
     assert.ok(html.includes(`The ${TABLE_LIMIT} most recent of ${TABLE_LIMIT + 5}.`));
   });
 
+  it('splits merged PRs per week by channel, with a legend of the channels present', () => {
+    const html = renderHtml(model());
+    assert.ok(html.includes('aria-label="Merged pull requests per week, by channel"'));
+    assert.ok(html.includes('<rect class="bar ch-archon"'));
+    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 2 archon</title>'));
+    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 1 local (terminal or Quay)</title>'));
+    assert.ok(!html.includes('<rect class="bar ch-cloud"'));
+    assert.ok(!html.includes('<span class="sw ch-cloud">'));
+    assert.match(html, /<ul class="legend">.*archon.*local \(terminal or Quay\).*<\/ul>/s);
+    assert.match(html, /<th scope="col">archon<\/th><th scope="col">local<\/th>/);
+  });
+
+  it('labels each PR with its channel and that the channel is inferred', () => {
+    const html = renderHtml(model([prRow()]));
+    assert.ok(html.includes('<td>archon <span class="note">(inferred from archon run)</span></td>'));
+  });
+
+  it('shows the Archon match rate per repo, escaping repo names', () => {
+    const html = renderHtml(model());
+    assert.ok(html.includes('<h2>Archon match rate</h2>'));
+    assert.ok(html.includes('<tr><td>acme/app</td><td class="n">4</td><td class="n">2</td><td class="n">50%</td></tr>'));
+    assert.ok(html.includes('<tr><td>acme/&lt;tool&gt;</td><td class="n">1</td><td class="n">1</td><td class="n">100%</td></tr>'));
+    assert.ok(html.includes('<tr><th scope="row">All repos</th><td class="n">5</td><td class="n">3</td><td class="n">60%</td></tr>'));
+  });
+
+  it('says why the Archon match rate is missing when Archon could not be read', () => {
+    const html = renderHtml(
+      model([], {
+        archon: {
+          available: false,
+          problem: 'archon <failed>',
+          matchRate: { repos: [], total: { completedRuns: 0, matchedRuns: 0, rate: null } },
+        },
+      }),
+    );
+    assert.ok(html.includes('Archon runs could not be read (archon &lt;failed&gt;)'));
+  });
+
   it('refuses an invalid model', () => {
     assert.throws(() => renderHtml({ range: {}, totals: {}, weeks: [], prs: [] }), /report model is not valid/);
   });
@@ -81,6 +142,8 @@ describe('renderMarkdown', () => {
     assert.match(md, /Median PR time, opened to merged: \*\*5\.0 h\*\*/);
     assert.match(md, /\| 2026-W11 \| 2026-03-09 \| 0 \| — \|\n\| 2026-W10 \| 2026-03-02 \| 3 \| 5\.0 h \|/);
     assert.match(md, /Left out: 1 excluded repo/);
+    assert.match(md, /- By channel \(inferred\): archon 2, local \(terminal or Quay\) 1/);
+    assert.match(md, /- Archon match rate: \*\*60%\*\* \(3 of 5 completed implement runs matched to a merged PR\)/);
     assert.match(md, /Dashboard: `\/home\/u\/\.productivity\/reports\/r\.html`/);
   });
 });
