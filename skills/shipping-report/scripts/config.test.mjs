@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+
+import { ConfigError, dataDir, DEFAULT_BASELINE, loadConfig, parseConfig } from './lib/config.mjs';
+
+const good = { baseline: '2026-01-01', exclude: ['Acme/Sandbox'], timeZone: 'America/New_York' };
+
+function problemsOf(raw) {
+  try {
+    parseConfig(raw);
+  } catch (err) {
+    assert.ok(err instanceof ConfigError);
+    return err.problems;
+  }
+  return [];
+}
+
+describe('parseConfig', () => {
+  it('accepts a valid config and lowercases the exclude list', () => {
+    assert.deepEqual(parseConfig(good), { ...good, exclude: ['acme/sandbox'] });
+  });
+  it('rejects a malformed baseline, naming the key', () => {
+    const [p] = problemsOf({ ...good, baseline: '2026-13-01' });
+    assert.match(p, /^baseline: "2026-13-01" is not a real date/);
+  });
+  it('rejects an empty string', () => {
+    assert.match(problemsOf({ ...good, timeZone: '' })[0], /^timeZone: must be a non-empty string/);
+    assert.match(problemsOf({ ...good, exclude: [''] })[0], /^exclude\[0\]: must not be empty/);
+  });
+  it('rejects an unknown time zone', () => {
+    assert.match(problemsOf({ ...good, timeZone: 'Mars/Olympus' })[0], /^timeZone: "Mars\/Olympus" is not a known/);
+  });
+  it('rejects an unknown key', () => {
+    assert.match(problemsOf({ ...good, basline: '2026-01-01' })[0], /^basline: unknown key/);
+  });
+  it('rejects a missing key and a bad repo name', () => {
+    const problems = problemsOf({ baseline: '2026-01-01', exclude: ['no-slash'] });
+    assert.ok(problems.includes('timeZone: missing'));
+    assert.ok(problems.some((p) => /^exclude\[0\]: "no-slash" is not in owner\/repo form/.test(p)));
+  });
+  it('rejects a non-object', () => {
+    assert.throws(() => parseConfig([]), ConfigError);
+  });
+});
+
+describe('loadConfig', () => {
+  it('creates the defaults on first run, then reads them back', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shipping-config-'));
+    try {
+      const first = loadConfig(path.join(dir, 'nested'));
+      assert.equal(first.created, true);
+      assert.equal(first.config.baseline, DEFAULT_BASELINE);
+      assert.deepEqual(first.config.exclude, []);
+      const second = loadConfig(path.join(dir, 'nested'));
+      assert.equal(second.created, false);
+      assert.deepEqual(second.config, first.config);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('reports invalid JSON with the file name', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shipping-config-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'config.json'), '{ nope');
+      assert.throws(() => loadConfig(dir), /config\.json is not valid:\n {2}- not valid JSON/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('dataDir', () => {
+  it('uses the override, rejects an empty one, and defaults to ~/.productivity', () => {
+    assert.equal(dataDir({ SHIPPING_REPORT_HOME: '/x/y' }), path.resolve('/x/y'));
+    assert.throws(() => dataDir({ SHIPPING_REPORT_HOME: ' ' }), ConfigError);
+    assert.equal(dataDir({}), path.join(os.homedir(), '.productivity'));
+  });
+});
