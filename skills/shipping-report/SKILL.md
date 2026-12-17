@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
 ---
 
 # Shipping Report
@@ -20,7 +20,45 @@ One script does the work. You run it, read its output, and pass the summary on.
 Run `gh auth status`. If `gh` is missing or not signed in, say so in one sentence, tell the user to
 run `! gh auth login`, and stop. Never guess numbers.
 
-## 2. Run the report
+## 2. Check the stamp hook
+
+The Shipped-Via stamp hook (see [HOOK.md](HOOK.md)) makes each new commit say which channel made
+it. Check whether it is installed; this changes nothing:
+
+```bash
+node <this skill's folder>/scripts/shipping-report.mjs install-hook --check
+```
+
+If it prints `Stamp hook: installed`, go to step 3. If it prints `Stamp hook: not installed`,
+offer it once in this conversation:
+
+1. Run the dry run, which changes nothing and lists every change the install would make (the
+   global `init.templateDir`, the template hooks, and each repo the sweep would touch):
+
+   ```bash
+   node <this skill's folder>/scripts/shipping-report.mjs install-hook --dry-run
+   ```
+
+2. Show the user that output as it is, say that installing sets the global git config key
+   `init.templateDir` and adds `prepare-commit-msg` and `commit-msg` hooks to those repos, and ask
+   whether to install.
+3. Only when the user agrees in this run, install:
+
+   ```bash
+   node <this skill's folder>/scripts/shipping-report.mjs install-hook
+   ```
+
+   and pass on what it printed. If the user declines or does not answer, change nothing and go on
+   to step 3.
+
+Never run `install-hook` without `--check` or `--dry-run` unless the user agreed in this run. The
+report itself never touches git config or hooks.
+
+When the user asks to re-run the sweep later (for repos cloned outside the template path, say),
+run the same `install-hook` subcommand, with `--root <folder>` for each folder to sweep if they
+name any. Show the `--dry-run` output and ask first, as above.
+
+## 3. Run the report
 
 ```bash
 node <this skill's folder>/scripts/shipping-report.mjs
@@ -56,7 +94,12 @@ The script:
   the PR's repo whose ticket the PR closes (`Closes #N`) or names in a `feat/issue-N` branch; a
   Claude Code session in an Archon worktree of the repo on the PR's head branch; a
   `Claude-Session: claude.ai/code/...` commit trailer (cloud); otherwise local (terminal or
-  Quay, which past work cannot tell apart). Every channel is labelled inferred.
+  Quay, which past work cannot tell apart). These channels are labelled inferred.
+- takes the channel of a PR whose commits carry `Shipped-Via:` trailers from those stamps
+  instead: the highest-priority channel among its commits (factory > archon > cloud > quay >
+  terminal), labelled stamped, with where it was launched from (`Shipped-Launched-From:`). Each
+  terminal or Quay commit on a factory, archon or cloud PR counts as a human touch-up. The
+  dashboard and the summary give every channel figure's stamped and inferred split.
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
@@ -67,11 +110,11 @@ the stored PRs without searching GitHub.
 
 | Exit code | Meaning | What you do |
 |---|---|---|
-| 0 | Done | Go to step 3. |
+| 0 | Done | Go to step 4. |
 | 2 | Bad config or bad argument | Show the user stderr as it is. It names each key and its problem. Offer to fix `config.json`, then run again. |
 | 1 | Anything else (`gh` failed, still rate limited after ten retries, network) | Show the error in one sentence and stop. Running again later resumes from where it stopped. |
 
-## 3. Report back
+## 4. Report back
 
 Paste the summary from stdout into chat as it is, then open the dashboard for the user (`start ""
 "<path>"` on Windows, `open` on macOS, `xdg-open` on Linux). If the run created the config, say

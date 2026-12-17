@@ -9,7 +9,7 @@
 
 import crypto from 'node:crypto';
 
-import { CHANNELS } from './analyze.mjs';
+import { CHANNELS, Confidence } from './analyze.mjs';
 import { RATE_FIELDS } from './quality.mjs';
 
 export const TABLE_LIMIT = 100;
@@ -52,6 +52,27 @@ const CHANNEL_STYLE = {
 /** The dashboard label for a channel, or the raw key for one the table doesn't know. */
 function channelLabel(channel) {
   return Object.hasOwn(CHANNEL_STYLE, channel) ? CHANNEL_STYLE[channel].label : String(channel ?? '');
+}
+
+/** How many of `n` PRs are stamped and how many inferred, such as "1 stamped, 2 inferred". */
+function stampSplit(n, stamped) {
+  const parts = [];
+  if (stamped > 0) parts.push(`${stamped} stamped`);
+  if (n - stamped > 0) parts.push(`${n - stamped} inferred`);
+  return parts.join(', ');
+}
+
+/**
+ * A channel figure marked as stamped or inferred: `n` PRs, of which `stamped` carry a Shipped-Via
+ * stamp, such as "3 (1 stamped, 2 inferred)". Zero reads as a plain "0".
+ */
+export function channelFigure(n, stamped = 0) {
+  return n ? `${n} (${stampSplit(n, stamped)})` : '0';
+}
+
+/** How many of a week's or the totals' PRs in channel `c` are stamped; zero when the model has no split. */
+function stampedOf(row, c) {
+  return row.stampedByChannel?.[c] ?? 0;
 }
 
 export function formatPercent(rate) {
@@ -225,7 +246,7 @@ export function channelChartSvg({ weeks, channels, label }) {
         if (n <= 0) continue;
         const h = scale(n);
         base -= h;
-        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)}`;
+        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)} (${stampSplit(n, stampedOf(w, channel))})`;
         out.push(barRect({ cls: `bar ch-${channel}`, x, y: base, barW, h, title }));
       }
       return out.join('');
@@ -254,6 +275,22 @@ function matchRateSection(archon) {
     `${intro}<table><thead><tr><th scope="col">Repo</th><th scope="col">Completed implement runs</th>` +
     `<th scope="col">Matched to a merged PR</th><th scope="col">Match rate</th></tr></thead>` +
     `<tbody>${rows}</tbody><tfoot><tr><th scope="row">All repos</th>${row(total)}</tr></tfoot></table>`
+  );
+}
+
+/** Merged PRs per channel present, split into stamped and inferred, with human touch-ups. */
+function channelTable(model, channels) {
+  const { byChannel, humanTouchUps = {} } = model.totals;
+  const rows = channels
+    .map((c) => {
+      const stamped = stampedOf(model.totals, c);
+      const cells = [byChannel[c], stamped, byChannel[c] - stamped, humanTouchUps[c] ?? 0];
+      return `<tr><td>${esc(channelLabel(c))}</td>${cells.map((v) => `<td class="n">${esc(v)}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  return (
+    '<table><thead><tr><th scope="col">Channel</th><th scope="col">Merged PRs</th><th scope="col">Stamped</th>' +
+    `<th scope="col">Inferred</th><th scope="col">Human touch-ups</th></tr></thead><tbody>${rows}</tbody></table>`
   );
 }
 
@@ -308,23 +345,37 @@ function issuesCell(pr) {
     .join(', ');
 }
 
+/** How a PR's channel was decided: the trailer that stamped it, or what it was inferred from. */
+function channelNote(pr) {
+  if (pr.confidence !== Confidence.STAMPED) return `${pr.confidence} from ${pr.inferredFrom}`;
+  const parts = ['stamped by a Shipped-Via trailer'];
+  if (pr.launchedFrom) parts.push(`launched from ${pr.launchedFrom}`);
+  if (pr.humanTouchUps > 0) parts.push(`${pr.humanTouchUps} human touch-up${pr.humanTouchUps === 1 ? '' : 's'}`);
+  return parts.join('; ');
+}
+
 function prRow(pr) {
-  const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
+  const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(channelNote(pr))})</span>`;
   return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
 }
 
-function rateCells(r) {
-  return [r.merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
+function rateCells(r, merged = r.merged) {
+  return [merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
     .map((v) => `<td class="n">${esc(v)}</td>`)
     .join('');
 }
 
 const RATE_HEADERS = ['Merged', ...RATE_FIELDS.map((f) => f.label)].map((label) => `<th scope="col">${esc(label)}</th>`).join('');
 
-/** The quality section: rates per channel and per week. Empty when the model has no quality. */
-function qualitySection(quality) {
+/**
+ * The quality section: rates per channel and per week, each channel's merged figure marked as
+ * stamped or inferred. Empty when the model has no quality.
+ */
+function qualitySection(quality, totals) {
   if (!quality) return '';
-  const channelRows = quality.channels.map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c)}</tr>`).join('');
+  const channelRows = quality.channels
+    .map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c, channelFigure(c.merged, stampedOf(totals, c.channel)))}</tr>`)
+    .join('');
   const weekRows = [...quality.weeks]
     .reverse()
     .map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td>${rateCells(w)}</tr>`)
@@ -378,7 +429,7 @@ export function renderHtml(model) {
     .map(
       (w) =>
         `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td>` +
-        channels.map((c) => `<td class="n">${esc(w.byChannel[c])}</td>`).join('') +
+        channels.map((c) => `<td class="n">${esc(channelFigure(w.byChannel[c], stampedOf(w, c)))}</td>`).join('') +
         `<td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
     )
     .join('');
@@ -412,7 +463,8 @@ ${mergedChart}
 <h2>Merged PRs per week by channel</h2>
 ${legend(channels)}
 ${channelChart}
-<p class="note">Every channel here is inferred from past evidence: an Archon run on the PR's ticket, a Claude Code session in an Archon worktree on its branch, or a claude.ai/code session trailer (cloud). Anything else is local, terminal or Quay, which past work cannot tell apart.</p>
+${channelTable(model, channels)}
+<p class="note">A stamped channel comes from the Shipped-Via trailers the stamp hook writes on each commit: a PR takes the highest-priority channel among its commits (factory, archon, cloud, quay, terminal), and each terminal or Quay commit on a factory, archon or cloud PR is a human touch-up. A PR with no stamp is inferred from past evidence: an Archon run on the PR's ticket, a Claude Code session in an Archon worktree on its branch, or a claude.ai/code session trailer (cloud). Anything else is local, terminal or Quay, which past work cannot tell apart.</p>
 <h2>Archon match rate</h2>
 ${matchRateSection(model.archon)}
 <h2>Median PR time per week</h2>
@@ -424,7 +476,7 @@ ${shareChart}
 <summary>Weekly numbers</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
-${qualitySection(model.quality)}
+${qualitySection(model.quality, totals)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
 <table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
@@ -448,8 +500,11 @@ export function renderMarkdown(model, htmlPath) {
     `- Median lead time, issue opened to merged: **${formatHours(totals.medianLeadTimeHours)}**`,
     `- Issue-closing PRs: **${totals.issueClosingPrs}**; no issue: **${totals.noIssuePrs}**; closed issue later reopened: **${totals.reopenedPrs}**`,
   ];
-  const split = channelsPresent(model).map((c) => `${channelLabel(c)} ${totals.byChannel[c]}`);
-  if (split.length) lines.push(`- By channel (inferred): ${split.join(', ')}`);
+  const present = channelsPresent(model);
+  const split = present.map((c) => `${channelLabel(c)} ${channelFigure(totals.byChannel[c], stampedOf(totals, c))}`);
+  if (split.length) lines.push(`- By channel: ${split.join(', ')}`);
+  const touchUps = present.filter((c) => (totals.humanTouchUps?.[c] ?? 0) > 0).map((c) => `${channelLabel(c)} ${totals.humanTouchUps[c]}`);
+  if (touchUps.length) lines.push(`- Human touch-ups on agent PRs: ${touchUps.join(', ')}`);
   const { archon } = model;
   if (!archon.available) lines.push(`- Archon runs not read: ${archon.problem}`);
   else if (archon.matchRate.total.completedRuns === 0) lines.push('- Archon match rate: no completed implement runs in range');

@@ -53,10 +53,15 @@ check. The installer rejects a blank `SHIPPING_REPORT_HOME` instead.
 ## Installing
 
 ```sh
+node scripts/install-hook.mjs --check     # say whether the hook is installed; change nothing
 node scripts/install-hook.mjs --dry-run   # show what would change
 node scripts/install-hook.mjs             # install
 node scripts/install-hook.mjs --root ~/code --root ~/work
 ```
+
+`node scripts/shipping-report.mjs install-hook` takes the same arguments and re-runs the sweep. The
+skill checks with `--check` on each run, and installs only after showing the `--dry-run` output and
+the user agreeing in that run; a report run never changes git config.
 
 The installer:
 
