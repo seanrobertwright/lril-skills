@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn), the Archon match rate, each PR's volume (commits, lines and files changed, lockfiles and generated files left out) and the commits pushed straight to a default branch without a PR (unreviewed shipping), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, each PR's volume (commits, lines and files changed, lockfiles and generated files left out) and the commits pushed straight to a default branch without a PR (unreviewed shipping), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
 ---
 
 # Shipping Report
@@ -22,7 +22,45 @@ One script does the work. You run it, read its output, and pass the summary on.
 Run `gh auth status`. If `gh` is missing or not signed in, say so in one sentence, tell the user to
 run `! gh auth login`, and stop. Never guess numbers.
 
-## 2. Run the report
+## 2. Check the stamp hook
+
+The Shipped-Via stamp hook (see [HOOK.md](HOOK.md)) makes each new commit say which channel made
+it. Check whether it is installed; this changes nothing:
+
+```bash
+node <this skill's folder>/scripts/shipping-report.mjs install-hook --check
+```
+
+If it prints `Stamp hook: installed`, go to step 3. If it prints `Stamp hook: not installed`,
+offer it once in this conversation:
+
+1. Run the dry run, which changes nothing and lists every change the install would make (the
+   global `init.templateDir`, the template hooks, and each repo the sweep would touch):
+
+   ```bash
+   node <this skill's folder>/scripts/shipping-report.mjs install-hook --dry-run
+   ```
+
+2. Show the user that output as it is, say that installing sets the global git config key
+   `init.templateDir` and adds `prepare-commit-msg` and `commit-msg` hooks to those repos, and ask
+   whether to install.
+3. Only when the user agrees in this run, install:
+
+   ```bash
+   node <this skill's folder>/scripts/shipping-report.mjs install-hook
+   ```
+
+   and pass on what it printed. If the user declines or does not answer, change nothing and go on
+   to step 3.
+
+Never run `install-hook` without `--check` or `--dry-run` unless the user agreed in this run. The
+report itself never touches git config or hooks.
+
+When the user asks to re-run the sweep later (for repos cloned outside the template path, say),
+run the same `install-hook` subcommand, with `--root <folder>` for each folder to sweep if they
+name any. Show the `--dry-run` output and ask first, as above.
+
+## 3. Run the report
 
 ```bash
 node <this skill's folder>/scripts/shipping-report.mjs
@@ -60,14 +98,20 @@ The script:
 - waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
   so on stderr
 - reads Archon's run history (`archon workflow runs --all --json`) and the Claude Code sessions
-  that ran in Archon worktrees (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`), on
-  every run, offline included. Archon lists runs only from inside a git checkout, so run the
-  script from one. If Archon cannot be read, the report still runs and says why.
+  (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`), on every run, offline included.
+  Archon lists runs only from inside a git checkout, so run the script from one. If Archon cannot
+  be read, the report still runs and says why. Every session file is read whole, so this step
+  takes a few seconds per gigabyte of sessions.
 - infers each PR's channel, by the first rule that applies: a completed Archon implement run in
   the PR's repo whose ticket the PR closes (`Closes #N`) or names in a `feat/issue-N` branch; a
   Claude Code session in an Archon worktree of the repo on the PR's head branch; a
   `Claude-Session: claude.ai/code/...` commit trailer (cloud); otherwise local (terminal or
-  Quay, which past work cannot tell apart). Every channel is labelled inferred.
+  Quay, which past work cannot tell apart). These channels are labelled inferred.
+- takes the channel of a PR whose commits carry `Shipped-Via:` trailers from those stamps
+  instead: the highest-priority channel among its commits (factory > archon > cloud > quay >
+  terminal), labelled stamped, with where it was launched from (`Shipped-Launched-From:`). Each
+  terminal or Quay commit on a factory, archon or cloud PR counts as a human touch-up. The
+  dashboard and the summary give every channel figure's stamped and inferred split.
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
@@ -78,11 +122,11 @@ the stored PRs without searching GitHub.
 
 | Exit code | Meaning | What you do |
 |---|---|---|
-| 0 | Done | Go to step 3. |
+| 0 | Done | Go to step 4. |
 | 2 | Bad config or bad argument | Show the user stderr as it is. It names each key and its problem. Offer to fix `config.json`, then run again. |
 | 1 | Anything else (`gh` failed, still rate limited after ten retries, network) | Show the error in one sentence and stop. Running again later resumes from where it stopped. |
 
-## 3. Report back
+## 4. Report back
 
 Paste the summary from stdout into chat as it is, then open the dashboard for the user (`start ""
 "<path>"` on Windows, `open` on macOS, `xdg-open` on Linux). If the run created the config, say
@@ -115,6 +159,24 @@ Until a PR's channel is known it is counted as `local`.
   repo they own that no merged PR carries, per week and per repo. They are not counted in merged
   PRs, channels, quality or any other PR number, and a counted PR's merge commit is never taken
   for one. Repos on the exclude list are left out here too.
+
+## Leverage and cost
+
+The dashboard's Leverage and cost section shows, per channel, merged PRs per hands-on hour and
+tokens per merged PR:
+
+- **Hands-on hours** come from the timestamps of interactive Claude Code sessions: user and
+  assistant entries that are not subagents and not driven through the SDK. Timestamps from all
+  sessions are pooled, so two sessions open at once count once, and joined into one session while
+  the gap stays under 30 minutes. Sessions in Archon worktree paths are machine time and add no
+  hours. Hours are not split by channel, so each channel's PRs are set against all hands-on hours.
+- **Tokens** come only from Archon run metadata (input plus output), so only the archon channel
+  has them. Every Archon run in range counts, cancelled and failed ones included, so tokens per
+  merged archon PR carry the waste. The all-channels tokens per merged PR is shown only when every
+  merged PR is in a channel with a token record, so unknown cost is never counted as zero.
+- **Wasted-run rate**: cancelled plus failed Archon runs over the runs that ended.
+- **Dollar figures** are Archon's own per-run cost and are always labelled "API-equivalent": what
+  the API would have charged, not what was paid.
 
 ## Settings
 

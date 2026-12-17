@@ -7,26 +7,29 @@
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
  *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
- *               reopenedPrs, byChannel, weeks, dropped: { 'excluded repo', 'fork sync',
+ *               reopenedPrs, byChannel, stampedByChannel, stampedPrs, humanTouchUps, weeks, dropped: { 'excluded repo', 'fork sync',
  *               'bad timestamp', 'outside range' } },
  *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosingPrs, noIssuePrs,
- *                issueClosingShare, medianLeadTimeHours, byChannel }],   // every ISO week in range, oldest first
+ *                issueClosingShare, medianLeadTimeHours, byChannel, stampedByChannel }],   // every ISO week in range, oldest first
  *     archon: { available, problem, matchRate: { repos: [{ repo, completedRuns, matchedRuns, rate }],
  *               total: { completedRuns, matchedRuns, rate } } },
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
- *                channel, inferredFrom, confidence,
+ *                channel, inferredFrom, confidence, launchedFrom, humanTouchUps,
  *                revertedBy, followUps, reviewRounds, failedChecks,
  *                volume: { commits, additions, deletions, files, excludedFiles } | null }],  // newest first
  *                // revertedBy: ids of revert PRs (owner/repo#N) and revert commits (owner/repo@sha)
  *     lineCounts: { exclude: [glob], measuredPrs },   // the globs in effect; PRs with a volume
  *     quality: { followUpDays, totals, weeks: [{ week, start, ...rates }], channels: [{ channel, ...rates }] },
  *     pushes: { total, weeks, repos, recent, dropped },   // direct pushes, see pushes.mjs
+ *     effort: { gapMinutes, handsOnHours, sessions, channels, total, archon },  // see effort.mjs
  *   }
  *
  * Quality signals and their rates are defined in quality.mjs. Volume, with files matching the
  * config's `lineCountExclude` globs left out of line and file counts, is defined in volume.mjs.
  * Direct pushes (`pushes` in, unreviewed shipping) feed only `pushes` out and no PR metric.
+ * Hands-on hours, leverage and cost are defined in effort.mjs; `sessions` is the transcript
+ * reader's readTranscriptActivity output.
  *
  * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
  * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
@@ -34,13 +37,24 @@
  * fraction of a week's merged PRs that close an issue, or null for a week with none merged.
  * Weeks are ISO weeks of the merge's wall-clock date in the configured time zone.
  *
- * `byChannel` counts PRs under every channel in CHANNELS, zero included. Every PR's channel is
- * inferred (see inferChannel) and carries `confidence: 'inferred'`.
+ * `byChannel` counts PRs under every channel in CHANNELS, zero included, and `stampedByChannel`
+ * how many of those carry a stamp; the rest are inferred. `humanTouchUps` sums, per channel, the
+ * PRs' touch-ups.
+ *
+ * A PR whose commits carry a `Shipped-Via:` trailer naming a known channel is stamped (see
+ * stampedChannel): its channel is the highest-priority one among its commits (factory > archon >
+ * cloud > quay > terminal), with `confidence: 'stamped'`, `inferredFrom: 'Shipped-Via trailer'`
+ * and `launchedFrom` from the `Shipped-Launched-From:` trailer of a commit stamped with that
+ * channel (null when none). On a factory, archon or cloud PR, each commit stamped terminal or quay
+ * is one human touch-up. Any other PR's channel is inferred (see inferChannel), with
+ * `confidence: 'inferred'`, `launchedFrom: null` and no touch-ups.
  */
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
-import { exclusionReason } from './filters.mjs';
+import { effortOf } from './effort.mjs';
+import { exclusionReason, inReportRange, runCounts } from './filters.mjs';
+import { DEFAULT_LINE_COUNT_EXCLUDE } from './globs.mjs';
 import { directPushes } from './pushes.mjs';
 import { CHANNELS, channelOf, qualityFlags, qualityRates } from './quality.mjs';
 import { volumeCounter } from './volume.mjs';
@@ -68,10 +82,23 @@ export function median(values) {
  */
 export { CHANNELS };
 
-function channelCounts(prs) {
+/** How a PR's channel was decided: from its `Shipped-Via` stamps, or inferred from past evidence. */
+export const Confidence = Object.freeze({ STAMPED: 'stamped', INFERRED: 'inferred' });
+
+/** Per channel, the sum of `value(pr)` over the PRs in it; every channel present, zero included. */
+function channelSums(prs, value) {
   const counts = Object.fromEntries(CHANNELS.map((c) => [c, 0]));
-  for (const pr of prs) counts[pr.channel] += 1;
+  for (const pr of prs) counts[pr.channel] += value(pr);
   return counts;
+}
+
+function channelCounts(prs) {
+  return channelSums(prs, () => 1);
+}
+
+/** Per channel, how many of its PRs carry a `Shipped-Via` stamp; the rest are inferred. */
+function stampedCounts(prs) {
+  return channelSums(prs, (pr) => (pr.confidence === Confidence.STAMPED ? 1 : 0));
 }
 
 const CLOUD_SESSION_RE = /^(?:https?:\/\/)?claude\.ai\/code\//i;
@@ -164,13 +191,8 @@ function matchingRuns(pr, mergedMs, runIndex) {
 function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
   const repos = new Map();
   for (const run of archonRuns) {
-    if (!isCompletedImplementRun(run)) continue;
+    if (!isCompletedImplementRun(run) || !runCounts(run, config, todayDate)) continue;
     const k = repoKey(run.repo);
-    if (config.exclude.includes(k)) continue;
-    const startedMs = parseTimestamp(run.startedAt);
-    if (startedMs === null) continue;
-    const startedDate = dateInZone(startedMs, config.timeZone);
-    if (startedDate < config.baseline || startedDate > todayDate) continue;
     if (!repos.has(k)) repos.set(k, { repo: run.repo, completedRuns: 0, matchedRuns: 0 });
     const row = repos.get(k);
     row.completedRuns += 1;
@@ -185,14 +207,65 @@ function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
   return { repos: rows.map(withRate), total: withRate(total) };
 }
 
+/** Channels a `Shipped-Via` trailer may name, highest priority first; `local` is never stamped. */
+const STAMPED_CHANNELS = CHANNELS.filter((c) => c !== 'local');
+
+/** The values of every `key` trailer on a commit, compared case-insensitively, trimmed. */
+function trailerValues(commit, key) {
+  return (commit.trailers ?? [])
+    .filter((t) => String(t.key).toLowerCase() === key)
+    .map((t) => String(t.value).trim().toLowerCase());
+}
+
+/** Agent channels: a terminal or Quay commit on a PR in one of these is a human touch-up. */
+const AGENT_CHANNELS = new Set(['factory', 'archon', 'cloud']);
+const HUMAN_CHANNELS = new Set(['quay', 'terminal']);
+
+/** The highest-priority known channel among `values`, or undefined. */
+function topChannel(values) {
+  const set = new Set(values);
+  return STAMPED_CHANNELS.find((c) => set.has(c));
+}
+
 /**
- * The channel an unstamped PR is inferred to come from, by the first rule that applies:
+ * The channel a PR's `Shipped-Via` trailers stamp it with: the highest-priority stamped channel
+ * among its commits, or null when no commit carries a trailer naming a known channel.
+ * Also gives `launchedFrom` and `humanTouchUps` (see the model notes at the top).
+ */
+function stampedChannel(pr) {
+  const stamps = (pr.commits ?? []).map((c) => ({
+    via: trailerValues(c, 'shipped-via'),
+    launchedFrom: trailerValues(c, 'shipped-launched-from'),
+  }));
+  const channel = topChannel(stamps.flatMap((s) => s.via));
+  if (!channel) return null;
+  const humanTouchUps = AGENT_CHANNELS.has(channel)
+    ? stamps.filter((s) => HUMAN_CHANNELS.has(topChannel(s.via))).length
+    : 0;
+  const launchedFrom =
+    stamps
+      .filter((s) => s.via.includes(channel))
+      .flatMap((s) => s.launchedFrom)
+      .find((v) => v !== '') ?? null;
+  return { channel, inferredFrom: 'Shipped-Via trailer', confidence: Confidence.STAMPED, launchedFrom, humanTouchUps };
+}
+
+/**
+ * The channel an unstamped PR is inferred to come from, in the same shape stampedChannel gives,
+ * with `confidence: 'inferred'`, no `launchedFrom` and no touch-ups.
+ */
+function inferChannel(pr, matchedRuns, evidence) {
+  return { ...inferredSource(pr, matchedRuns, evidence), confidence: Confidence.INFERRED, launchedFrom: null, humanTouchUps: 0 };
+}
+
+/**
+ * An unstamped PR's channel and what it was inferred from, by the first rule that applies:
  *   1. an Archon run in the PR's repo matched its ticket   -> archon
  *   2. an Archon-worktree transcript was on the PR's head  -> archon
  *   3. a `Claude-Session: claude.ai/code/...` trailer      -> cloud
  *   4. otherwise                                           -> local (terminal or Quay)
  */
-function inferChannel(pr, matchedRuns, { transcriptBranches }) {
+function inferredSource(pr, matchedRuns, { transcriptBranches }) {
   if (matchedRuns.length) return { channel: 'archon', inferredFrom: 'archon run' };
   if (pr.headRef && transcriptBranches.has(repoRefKey(pr.repo, pr.headRef))) {
     return { channel: 'archon', inferredFrom: 'archon transcript' };
@@ -228,10 +301,21 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
-export function analyze({ prs, commits = [], pushes = [], config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
+export function analyze({
+  prs,
+  commits = [],
+  pushes = [],
+  config,
+  todayDate,
+  archonRuns = [],
+  archonProblem = null,
+  transcripts = [],
+  sessions = [],
+}) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
-  const { lineCountExclude } = config;
+  // The config loader fills in the default list; a hand-built config may leave it out.
+  const lineCountExclude = config.lineCountExclude ?? DEFAULT_LINE_COUNT_EXCLUDE;
   const volumeOf = volumeCounter(lineCountExclude);
   const { timeZone, baseline } = config;
   const dropped = { 'excluded repo': 0, 'fork sync': 0, 'bad timestamp': 0, 'outside range': 0 };
@@ -250,8 +334,7 @@ export function analyze({ prs, commits = [], pushes = [], config, todayDate, arc
       dropped['bad timestamp'] += 1;
       continue;
     }
-    const mergedDate = dateInZone(merged, timeZone);
-    if (mergedDate < baseline || mergedDate > todayDate) {
+    if (!inReportRange(merged, config, todayDate)) {
       dropped['outside range'] += 1;
       continue;
     }
@@ -265,15 +348,14 @@ export function analyze({ prs, commits = [], pushes = [], config, todayDate, arc
       url: pr.url,
       mergedAt: pr.mergedAt,
       mergedMs: merged,
-      mergedDate,
+      mergedDate: dateInZone(merged, timeZone),
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
       channel: channelOf(pr),
       quality: pr.quality ?? null,
       volume: volumeOf(pr),
       ...linkage(pr.closingIssues, merged),
-      ...inferChannel(pr, matchedRuns, evidence),
-      confidence: 'inferred',
+      ...(stampedChannel(pr) ?? inferChannel(pr, matchedRuns, evidence)),
     });
   }
 
@@ -285,6 +367,8 @@ export function analyze({ prs, commits = [], pushes = [], config, todayDate, arc
     counted,
     commits.filter((c) => !exclusionReason(c, config)),
   );
+
+  const stampedByChannel = stampedCounts(counted);
 
   const byWeek = new Map();
   for (const pr of counted) {
@@ -307,6 +391,7 @@ export function analyze({ prs, commits = [], pushes = [], config, todayDate, arc
             issueClosingShare: weekPrs.length ? linkage.issueClosingPrs / weekPrs.length : null,
             medianLeadTimeHours: linkage.medianLeadTimeHours,
             byChannel: channelCounts(weekPrs),
+            stampedByChannel: stampedCounts(weekPrs),
           };
         });
 
@@ -325,6 +410,9 @@ export function analyze({ prs, commits = [], pushes = [], config, todayDate, arc
       ...linkageSummary(counted),
       reopenedPrs: counted.filter((pr) => pr.reopened).length,
       byChannel: channelCounts(counted),
+      stampedByChannel,
+      stampedPrs: Object.values(stampedByChannel).reduce((sum, n) => sum + n, 0),
+      humanTouchUps: channelSums(counted, (pr) => pr.humanTouchUps),
       weeks: weeks.length,
       dropped,
     },
@@ -338,5 +426,6 @@ export function analyze({ prs, commits = [], pushes = [], config, todayDate, arc
     lineCounts: { exclude: lineCountExclude, measuredPrs: rows.filter((pr) => pr.volume !== null).length },
     quality: qualityRates(rows, weeks),
     pushes: pushBucket,
+    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate }),
   };
 }

@@ -124,8 +124,8 @@ describe('renderHtml', () => {
     const html = renderHtml(model());
     assert.ok(html.includes('aria-label="Merged pull requests per week, by channel"'));
     assert.ok(html.includes('<rect class="bar ch-archon"'));
-    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 2 archon</title>'));
-    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 1 local (terminal or Quay)</title>'));
+    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 2 archon (2 inferred)</title>'));
+    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 1 local (terminal or Quay) (1 inferred)</title>'));
     assert.ok(!html.includes('<rect class="bar ch-cloud"'));
     assert.ok(!html.includes('<span class="sw ch-cloud">'));
     assert.match(html, /<ul class="legend">.*archon.*local \(terminal or Quay\).*<\/ul>/s);
@@ -137,6 +137,46 @@ describe('renderHtml', () => {
     assert.ok(html.includes('<td>archon <span class="note">(inferred from archon run)</span></td>'));
     const local = renderHtml(model([prRow({ channel: 'local', inferredFrom: 'no other signal' })]));
     assert.ok(local.includes('<td>local (terminal or Quay) <span class="note">(inferred from no other signal)</span></td>'));
+  });
+
+  describe('stamped and inferred channels', () => {
+    const stamped = (base) =>
+      model([prRow()], {
+        totals: { ...base.totals, stampedByChannel: { ...none, archon: 1 }, stampedPrs: 1, humanTouchUps: { ...none, archon: 3 } },
+        weeks: base.weeks.map((w) => (w.week === '2026-W10' ? { ...w, stampedByChannel: { ...none, archon: 1 } } : w)),
+      });
+    const html = renderHtml(stamped(model()));
+
+    it('marks each channel figure in the weekly numbers and the chart as stamped or inferred', () => {
+      assert.ok(html.includes('<td class="n">2 (1 stamped, 1 inferred)</td><td class="n">1 (1 inferred)</td>'));
+      assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 2 archon (1 stamped, 1 inferred)</title>'));
+      assert.ok(html.includes('<td class="n">0</td><td class="n">0</td>'), 'an empty week shows plain zeros');
+    });
+
+    it('shows a by-channel table of stamped, inferred and human touch-up counts', () => {
+      assert.match(
+        html,
+        /<tr><td>archon<\/td><td class="n">2<\/td><td class="n">1<\/td><td class="n">1<\/td><td class="n">3<\/td><\/tr>/,
+      );
+      assert.match(
+        html,
+        /<tr><td>local \(terminal or Quay\)<\/td><td class="n">1<\/td><td class="n">0<\/td><td class="n">1<\/td><td class="n">0<\/td><\/tr>/,
+      );
+    });
+
+    it('labels a stamped PR with its trailer, where it was launched from and its touch-ups', () => {
+      const row = prRow({ confidence: 'stamped', inferredFrom: 'Shipped-Via trailer', launchedFrom: 'quay', humanTouchUps: 2 });
+      const page = renderHtml(model([row]));
+      assert.ok(
+        page.includes('<td>archon <span class="note">(stamped by a Shipped-Via trailer; launched from quay; 2 human touch-ups)</span></td>'),
+      );
+    });
+
+    it('marks the channel split in the chat summary', () => {
+      const md = renderMarkdown(stamped(model()));
+      assert.match(md, /- By channel: archon 2 \(1 stamped, 1 inferred\), local \(terminal or Quay\) 1 \(1 inferred\)/);
+      assert.match(md, /- Human touch-ups on agent PRs: archon 3/);
+    });
   });
 
   it('shows the Archon match rate per repo, escaping repo names', () => {
@@ -221,7 +261,7 @@ describe('renderMarkdown', () => {
     assert.match(md, /\| Week \| Starts \| Merged \| Issue-closing \| Median PR time \| Median lead time \|/);
     assert.match(md, /\| 2026-W10 \| 2026-03-02 \| 3 \| 67% \| 5\.0 h \| 30\.0 h \|/);
     assert.match(md, /Left out: 1 excluded repo/);
-    assert.match(md, /- By channel \(inferred\): archon 2, local \(terminal or Quay\) 1/);
+    assert.match(md, /- By channel: archon 2 \(2 inferred\), local \(terminal or Quay\) 1 \(1 inferred\)/);
     assert.match(md, /- Archon match rate: \*\*60%\*\* \(3 of 5 completed implement runs matched to a merged PR\)/);
     assert.match(md, /Dashboard: `\/home\/u\/\.productivity\/reports\/r\.html`/);
   });

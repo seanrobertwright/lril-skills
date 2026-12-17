@@ -168,6 +168,22 @@ describe('main', () => {
       assert.match(fs.readFileSync(result.htmlPath, 'utf8'), /Archon match rate/);
     }));
 
+  it('measures hands-on hours from the Claude Code sessions and reports leverage', () =>
+    withHome((dir) => {
+      writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
+      const projects = path.join(dir, 'projects');
+      const entry = (timestamp) => JSON.stringify({ type: 'user', cwd: 'E:\\app', entrypoint: 'cli', isSidechain: false, timestamp });
+      fs.mkdirSync(path.join(projects, 'E--app'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projects, 'E--app', 's.jsonl'),
+        ['2026-03-02T09:00:00Z', '2026-03-02T09:20:00Z', '2026-03-02T09:40:00Z', '2026-03-02T10:00:00Z'].map(entry).join('\n'),
+      );
+      const result = main(['--offline'], { env: { SHIPPING_REPORT_HOME: dir }, archon: noArchon, projects, nowMs: parseTimestamp('2026-03-15T12:00:00Z'), log: () => {} });
+      assert.equal(result.model.effort.handsOnHours, 1);
+      assert.match(fs.readFileSync(result.htmlPath, 'utf8'), /<h2>Leverage and cost<\/h2>/);
+      assert.match(result.summary, /- Leverage: /);
+    }));
+
   it('still reports when Archon cannot be read, and says why', () =>
     withHome((dir) => {
       writeConfig(dir, { baseline: '2026-02-01', exclude: [], timeZone: 'UTC' });
@@ -299,5 +315,93 @@ describe('command line', () => {
       assert.equal(res.status, 0, res.stderr);
       assert.match(res.stdout, /^\*\*Shipping report\*\*, 2026-01-01 to /);
       assert.match(res.stdout, /Dashboard: `.*shipping-report-.*\.html`/);
+    }));
+});
+
+describe('install-hook subcommand', () => {
+  /**
+   * A sandbox with its own home folder, global git config and data folder, so nothing reaches the
+   * real ones. PATH is kept so git can run.
+   */
+  function sandbox(dir) {
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home, { recursive: true });
+    const env = {
+      ...startupEnv(),
+      HOME: home,
+      USERPROFILE: home,
+      GIT_CONFIG_GLOBAL: path.join(home, '.gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      SHIPPING_REPORT_HOME: path.join(home, '.productivity'),
+      ARCHON_HOME: path.join(home, '.archon'),
+      CLAUDE_CONFIG_DIR: home,
+    };
+    fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, env, encoding: 'utf8' });
+    const gitConfig = () => fs.readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8');
+    return { home, env, run, gitConfig };
+  }
+
+  it('reports a missing hook with --check and changes nothing', () =>
+    withHome((dir) => {
+      const box = sandbox(dir);
+      const res = box.run('install-hook', '--check');
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stdout, /^Stamp hook: not installed/m);
+      assert.equal(box.gitConfig(), '');
+      assert.ok(!fs.existsSync(box.env.SHIPPING_REPORT_HOME));
+    }));
+
+  it('shows exactly what it would change with --dry-run, and changes nothing', () =>
+    withHome((dir) => {
+      const box = sandbox(dir);
+      const res = box.run('install-hook', '--dry-run', '--root', path.join(dir, 'none'));
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(res.stdout, /^dry run: nothing has been changed$/m);
+      assert.match(res.stdout, /^would set init\.templateDir: /m);
+      assert.match(res.stdout, /^would install: template hooks in .* \[prepare-commit-msg\]$/m);
+      assert.equal(box.gitConfig(), '');
+      assert.ok(!fs.existsSync(box.env.SHIPPING_REPORT_HOME));
+    }));
+
+  it('installs the hook, re-runs the sweep, and then reports it installed', () =>
+    withHome((dir) => {
+      const box = sandbox(dir);
+      const repo = path.join(dir, 'code', 'app');
+      fs.mkdirSync(repo, { recursive: true });
+      assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo, env: box.env }).status, 0);
+
+      const res = box.run('install-hook', '--root', path.join(dir, 'code'));
+      assert.equal(res.status, 0, res.stderr);
+      assert.match(box.gitConfig(), /templateDir/);
+      assert.match(res.stdout, /^installed: .*app \[prepare-commit-msg\]$/m);
+
+      const check = box.run('install-hook', '--check');
+      assert.match(check.stdout, /^Stamp hook: installed$/m);
+
+      const again = box.run('install-hook', '--root', path.join(dir, 'code'));
+      assert.equal(again.status, 0, again.stderr);
+      assert.match(again.stdout, /^updated: .*app \[prepare-commit-msg\]$/m);
+    }));
+
+  it('rejects an unknown install-hook argument without changing anything', () =>
+    withHome((dir) => {
+      const box = sandbox(dir);
+      const res = box.run('install-hook', '--force');
+      assert.equal(res.status, 2);
+      assert.match(res.stderr, /unknown argument --force/);
+      assert.equal(box.gitConfig(), '');
+    }));
+
+  it('never changes git config on a report run', () =>
+    withHome((dir) => {
+      const box = sandbox(dir);
+      const env = { ...box.env };
+      delete env.PATH; // no archon and no gh: an offline report needs neither
+      delete env.Path;
+      const res = spawnSync(process.execPath, [SCRIPT, '--offline'], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(box.gitConfig(), '');
+      assert.ok(!fs.existsSync(path.join(box.env.SHIPPING_REPORT_HOME, 'hooks')));
     }));
 });

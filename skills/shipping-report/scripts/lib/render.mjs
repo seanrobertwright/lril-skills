@@ -9,7 +9,8 @@
 
 import crypto from 'node:crypto';
 
-import { CHANNELS } from './analyze.mjs';
+import { CHANNELS, Confidence } from './analyze.mjs';
+import { ARCHON_COST_KEYS } from './effort.mjs';
 import { RATE_FIELDS } from './quality.mjs';
 import { isCount } from './volume.mjs';
 
@@ -55,6 +56,27 @@ function channelLabel(channel) {
   return Object.hasOwn(CHANNEL_STYLE, channel) ? CHANNEL_STYLE[channel].label : String(channel ?? '');
 }
 
+/** How many of `n` PRs are stamped and how many inferred, such as "1 stamped, 2 inferred". */
+function stampSplit(n, stamped) {
+  const parts = [];
+  if (stamped > 0) parts.push(`${stamped} stamped`);
+  if (n - stamped > 0) parts.push(`${n - stamped} inferred`);
+  return parts.join(', ');
+}
+
+/**
+ * A channel figure marked as stamped or inferred: `n` PRs, of which `stamped` carry a Shipped-Via
+ * stamp, such as "3 (1 stamped, 2 inferred)". Zero reads as a plain "0".
+ */
+export function channelFigure(n, stamped = 0) {
+  return n ? `${n} (${stampSplit(n, stamped)})` : '0';
+}
+
+/** How many of a week's or the totals' PRs in channel `c` are stamped; zero when the model has no split. */
+function stampedOf(row, c) {
+  return row.stampedByChannel?.[c] ?? 0;
+}
+
 export function formatPercent(rate) {
   return rate === null || rate === undefined ? '—' : `${Math.round(rate * 100)}%`;
 }
@@ -78,6 +100,41 @@ const RATE_FORMATS = { percent: formatPercent, perPr: formatPerPr };
 export function formatCount(n, sign = '') {
   if (n === null || n === undefined) return '—';
   return `${sign}${n.toLocaleString('en-US')}`;
+}
+
+/** Merged PRs per hands-on hour to two decimal places, or a dash when there were no hours. */
+export function formatPerHour(value) {
+  if (value === null || value === undefined) return '—';
+  return value.toFixed(2);
+}
+
+/** A token count in short form (`950`, `12.3k`, `4.5M`, `1.2B`), or a dash for no record. */
+export function formatTokens(value) {
+  if (value === null || value === undefined) return '—';
+  for (const [size, suffix] of [
+    [1e9, 'B'],
+    [1e6, 'M'],
+    [1e3, 'k'],
+  ]) {
+    if (value >= size) return `${(value / size).toFixed(1)}${suffix}`;
+  }
+  return String(Math.round(value));
+}
+
+/**
+ * A dollar figure. Every dollar amount on the dashboard and in chat comes from Archon's own
+ * per-run cost, which is what the API would have charged, not what was paid, so the label is part
+ * of the figure and no dollar amount can be shown without it.
+ */
+export function formatUsd(value) {
+  if (value === null || value === undefined) return '—';
+  const amount = value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `$${amount} API-equivalent`;
+}
+
+/** Hands-on time in hours to one decimal place, however long it is. */
+export function formatHandsOn(hours) {
+  return `${hours.toFixed(1)} h`;
 }
 
 function rateProblems(row, where) {
@@ -132,6 +189,39 @@ function lineCountProblems(lineCounts) {
   return [];
 }
 
+/** A non-negative number, integer or not (hours, tokens, dollars). */
+const isNonNegative = (v) => Number.isFinite(v) && v >= 0;
+const isNonNegativeOrNull = (v) => v === null || isNonNegative(v);
+
+/** Problems with the effort section (see effort.mjs). An absent section is allowed. */
+function effortProblems(effort) {
+  if (effort === undefined) return [];
+  if (!effort || typeof effort !== 'object') return ['effort: must be an object'];
+  const problems = [];
+  for (const key of ['gapMinutes', 'handsOnHours', 'sessions']) {
+    if (!isNonNegative(effort[key])) problems.push(`effort.${key}: must be a non-negative number`);
+  }
+  const rowProblems = (r, where) => {
+    if (!r || typeof r !== 'object') return [`${where}: must be an object`];
+    const out = [];
+    if (!Number.isInteger(r.merged) || r.merged < 0) out.push(`${where}.merged: must be a non-negative integer`);
+    for (const key of ['prsPerHandsOnHour', 'tokens', 'tokensPerPr']) {
+      if (!isNonNegativeOrNull(r[key])) out.push(`${where}.${key}: must be null or a non-negative number`);
+    }
+    return out;
+  };
+  if (!Array.isArray(effort.channels)) problems.push('effort.channels: must be a list');
+  else effort.channels.forEach((r, i) => problems.push(...rowProblems(r, `effort.channels[${i}]`)));
+  problems.push(...rowProblems(effort.total, 'effort.total'));
+  const a = effort.archon;
+  if (!a || typeof a !== 'object' || typeof a.available !== 'boolean') problems.push('effort.archon: needs available');
+  else
+    for (const key of ARCHON_COST_KEYS) {
+      if (!isNonNegativeOrNull(a[key])) problems.push(`effort.archon.${key}: must be null or a non-negative number`);
+    }
+  return problems;
+}
+
 /** A 0..1 share as a whole percentage, or a dash for no value. */
 export function formatShare(share) {
   if (share === null || share === undefined) return '—';
@@ -164,6 +254,7 @@ export function validateModel(model) {
   problems.push(...qualityProblems(model.quality));
   problems.push(...pushProblems(model.pushes));
   problems.push(...lineCountProblems(model.lineCounts));
+  problems.push(...effortProblems(model.effort));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
   return model;
 }
@@ -260,7 +351,7 @@ export function channelChartSvg({ weeks, channels, label }) {
         if (n <= 0) continue;
         const h = scale(n);
         base -= h;
-        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)}`;
+        const title = `Week of ${w.start} (${w.week}): ${n} ${channelLabel(channel)} (${stampSplit(n, stampedOf(w, channel))})`;
         out.push(barRect({ cls: `bar ch-${channel}`, x, y: base, barW, h, title }));
       }
       return out.join('');
@@ -289,6 +380,22 @@ function matchRateSection(archon) {
     `${intro}<table><thead><tr><th scope="col">Repo</th><th scope="col">Completed implement runs</th>` +
     `<th scope="col">Matched to a merged PR</th><th scope="col">Match rate</th></tr></thead>` +
     `<tbody>${rows}</tbody><tfoot><tr><th scope="row">All repos</th>${row(total)}</tr></tfoot></table>`
+  );
+}
+
+/** Merged PRs per channel present, split into stamped and inferred, with human touch-ups. */
+function channelTable(model, channels) {
+  const { byChannel, humanTouchUps = {} } = model.totals;
+  const rows = channels
+    .map((c) => {
+      const stamped = stampedOf(model.totals, c);
+      const cells = [byChannel[c], stamped, byChannel[c] - stamped, humanTouchUps[c] ?? 0];
+      return `<tr><td>${esc(channelLabel(c))}</td>${cells.map((v) => `<td class="n">${esc(v)}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  return (
+    '<table><thead><tr><th scope="col">Channel</th><th scope="col">Merged PRs</th><th scope="col">Stamped</th>' +
+    `<th scope="col">Inferred</th><th scope="col">Human touch-ups</th></tr></thead><tbody>${rows}</tbody></table>`
   );
 }
 
@@ -344,8 +451,17 @@ function issuesCell(pr) {
     .join(', ');
 }
 
+/** How a PR's channel was decided: the trailer that stamped it, or what it was inferred from. */
+function channelNote(pr) {
+  if (pr.confidence !== Confidence.STAMPED) return `${pr.confidence} from ${pr.inferredFrom}`;
+  const parts = ['stamped by a Shipped-Via trailer'];
+  if (pr.launchedFrom) parts.push(`launched from ${pr.launchedFrom}`);
+  if (pr.humanTouchUps > 0) parts.push(`${pr.humanTouchUps} human touch-up${pr.humanTouchUps === 1 ? '' : 's'}`);
+  return parts.join('; ');
+}
+
 function prRow(pr) {
-  const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
+  const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(channelNote(pr))})</span>`;
   return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td>${volumeCells(pr.volume)}</tr>`;
 }
 
@@ -395,18 +511,23 @@ ${chart}
 </details>`;
 }
 
-function rateCells(r) {
-  return [r.merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
+function rateCells(r, merged = r.merged) {
+  return [merged, ...RATE_FIELDS.map(({ key, kind }) => RATE_FORMATS[kind](r[key]))]
     .map((v) => `<td class="n">${esc(v)}</td>`)
     .join('');
 }
 
 const RATE_HEADERS = ['Merged', ...RATE_FIELDS.map((f) => f.label)].map((label) => `<th scope="col">${esc(label)}</th>`).join('');
 
-/** The quality section: rates per channel and per week. Empty when the model has no quality. */
-function qualitySection(quality) {
+/**
+ * The quality section: rates per channel and per week, each channel's merged figure marked as
+ * stamped or inferred. Empty when the model has no quality.
+ */
+function qualitySection(quality, totals) {
   if (!quality) return '';
-  const channelRows = quality.channels.map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c)}</tr>`).join('');
+  const channelRows = quality.channels
+    .map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c, channelFigure(c.merged, stampedOf(totals, c.channel)))}</tr>`)
+    .join('');
   const weekRows = [...quality.weeks]
     .reverse()
     .map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td>${rateCells(w)}</tr>`)
@@ -419,6 +540,29 @@ function qualitySection(quality) {
 <summary>Quality by week</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th>${RATE_HEADERS}</tr></thead><tbody>${weekRows}</tbody></table>
 </details>`;
+}
+
+/** The leverage and cost section. Empty when the model has no effort. */
+function effortSection(effort) {
+  if (!effort) return '';
+  const shown = effort.channels.filter((c) => c.merged > 0 || (c.tokens ?? 0) > 0);
+  const cellsOf = (r) =>
+    [r.merged, formatPerHour(r.prsPerHandsOnHour), formatTokens(r.tokens), formatTokens(r.tokensPerPr)]
+      .map((v) => `<td class="n">${esc(v)}</td>`)
+      .join('');
+  const rows = shown.map((c) => `<tr><td>${esc(channelLabel(c.channel))}</td>${cellsOf(c)}</tr>`).join('');
+  return `<h2>Leverage and cost</h2>
+<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record, and the all-channels tokens per merged PR is left blank while any merged PR is in such a channel.</p>
+<table><thead><tr><th scope="col">Channel</th><th scope="col">Merged</th><th scope="col">Merged PRs per hands-on hour</th><th scope="col">Tokens</th><th scope="col">Tokens per merged PR</th></tr></thead>
+<tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${cellsOf(effort.total)}</tr></tfoot></table>
+${archonRunsNote(effort.archon)}`;
+}
+
+/** The Archon wasted-run rate and cost, as one note. */
+function archonRunsNote(archon) {
+  if (!archon.available) return '<p class="note">Archon runs could not be read, so there is no token or cost figure.</p>';
+  if (archon.runs === 0 && archon.tokens === 0) return '<p class="note">No Archon runs in this range.</p>';
+  return `<p class="note">${esc(archon.wastedRuns)} of ${esc(archon.runs)} Archon runs (${esc(formatPercent(archon.wastedRate))}) were cancelled or failed, spending ${esc(formatTokens(archon.wastedTokens))} tokens that shipped nothing. Archon runs cost ${esc(formatUsd(archon.costUsd))} in all, ${esc(formatUsd(archon.costPerPrUsd))} per merged archon PR: Archon's own estimate of what the API would charge, not what was paid. Run counts are of runs that ended; tokens and cost count every run in range.</p>`;
 }
 
 export function renderHtml(model) {
@@ -460,7 +604,7 @@ export function renderHtml(model) {
     .map(
       (w) =>
         `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td>` +
-        channels.map((c) => `<td class="n">${esc(w.byChannel[c])}</td>`).join('') +
+        channels.map((c) => `<td class="n">${esc(channelFigure(w.byChannel[c], stampedOf(w, c)))}</td>`).join('') +
         `<td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
     )
     .join('');
@@ -494,7 +638,8 @@ ${mergedChart}
 <h2>Merged PRs per week by channel</h2>
 ${legend(channels)}
 ${channelChart}
-<p class="note">Every channel here is inferred from past evidence: an Archon run on the PR's ticket, a Claude Code session in an Archon worktree on its branch, or a claude.ai/code session trailer (cloud). Anything else is local, terminal or Quay, which past work cannot tell apart.</p>
+${channelTable(model, channels)}
+<p class="note">A stamped channel comes from the Shipped-Via trailers the stamp hook writes on each commit: a PR takes the highest-priority channel among its commits (factory, archon, cloud, quay, terminal), and each terminal or Quay commit on a factory, archon or cloud PR is a human touch-up. A PR with no stamp is inferred from past evidence: an Archon run on the PR's ticket, a Claude Code session in an Archon worktree on its branch, or a claude.ai/code session trailer (cloud). Anything else is local, terminal or Quay, which past work cannot tell apart.</p>
 <h2>Archon match rate</h2>
 ${matchRateSection(model.archon)}
 <h2>Median PR time per week</h2>
@@ -506,7 +651,8 @@ ${shareChart}
 <summary>Weekly numbers</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
-${qualitySection(model.quality)}
+${qualitySection(model.quality, totals)}
+${effortSection(model.effort)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
 <table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th><th scope="col">Commits</th><th scope="col">Lines added</th><th scope="col">Lines deleted</th><th scope="col">Files changed</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
@@ -517,6 +663,24 @@ ${pushSection(model.pushes)}
 </body>
 </html>
 `;
+}
+
+/** The chat lines for leverage and cost. */
+function effortLines(effort) {
+  const split = effort.channels
+    .filter((c) => c.merged > 0)
+    .map((c) => `${channelLabel(c.channel)} ${formatPerHour(c.prsPerHandsOnHour)}`);
+  const lines = [
+    `- Leverage: **${formatPerHour(effort.total.prsPerHandsOnHour)}** merged PRs per hands-on hour (${formatHandsOn(effort.handsOnHours)} hands-on over ${effort.sessions} sessions)${split.length ? `; ${split.join(', ')}` : ''}`,
+  ];
+  const { archon } = effort;
+  if (archon.available) {
+    const perPr = effort.channels.find((c) => c.channel === 'archon')?.tokensPerPr ?? null;
+    lines.push(
+      `- Cost: **${formatTokens(perPr)}** tokens per merged archon PR; ${archon.wastedRuns} of ${archon.runs} Archon runs (${formatPercent(archon.wastedRate)}) cancelled or failed; ${formatUsd(archon.costUsd)} in all, ${formatUsd(archon.costPerPrUsd)} per merged archon PR`,
+    );
+  }
+  return lines;
 }
 
 /** The short chat summary. Holds no PR titles, so it needs no Markdown escaping of GitHub text. */
@@ -532,8 +696,11 @@ export function renderMarkdown(model, htmlPath) {
     `- Median lead time, issue opened to merged: **${formatHours(totals.medianLeadTimeHours)}**`,
     `- Issue-closing PRs: **${totals.issueClosingPrs}**; no issue: **${totals.noIssuePrs}**; closed issue later reopened: **${totals.reopenedPrs}**`,
   ];
-  const split = channelsPresent(model).map((c) => `${channelLabel(c)} ${totals.byChannel[c]}`);
-  if (split.length) lines.push(`- By channel (inferred): ${split.join(', ')}`);
+  const present = channelsPresent(model);
+  const split = present.map((c) => `${channelLabel(c)} ${channelFigure(totals.byChannel[c], stampedOf(totals, c))}`);
+  if (split.length) lines.push(`- By channel: ${split.join(', ')}`);
+  const touchUps = present.filter((c) => (totals.humanTouchUps?.[c] ?? 0) > 0).map((c) => `${channelLabel(c)} ${totals.humanTouchUps[c]}`);
+  if (touchUps.length) lines.push(`- Human touch-ups on agent PRs: ${touchUps.join(', ')}`);
   const { archon } = model;
   if (!archon.available) lines.push(`- Archon runs not read: ${archon.problem}`);
   else if (archon.matchRate.total.completedRuns === 0) lines.push('- Archon match rate: no completed implement runs in range');
@@ -550,6 +717,7 @@ export function renderMarkdown(model, htmlPath) {
       `- Quality: ${formatPercent(q.revertRate)} reverted, ${formatPercent(q.followUpRate)} followed up by a fix within ${model.quality.followUpDays} days, ${formatPerPr(q.reviewRoundsPerPr)} review rounds and ${formatPerPr(q.failedChecksPerPr)} failed CI runs per PR`,
     );
   }
+  if (model.effort) lines.push(...effortLines(model.effort));
   if (dropped.length) lines.push(`- Left out: ${dropped.map(([why, n]) => `${n} ${why}`).join(', ')}`);
   if (model.pushes) {
     const repos = model.pushes.repos.length;
