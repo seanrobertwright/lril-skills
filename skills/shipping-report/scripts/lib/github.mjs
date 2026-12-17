@@ -5,7 +5,8 @@
  * most 1,000 results per query, so a month that reports more than that is split in half, and
  * halved again, until each query fits.
  *
- * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake.
+ * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake. The
+ * collector's reader wraps it in `withBackoff`, so a rate-limited call waits and is retried.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -32,13 +33,110 @@ const QUERY = `query($q: String!, $after: String) {
   }
 }`;
 
+/**
+ * Run `gh` with an argument list and return its stdout. `--include` is added so the response
+ * headers come back too; `withBackoff` reads the rate-limit headers from them. When gh fails,
+ * the thrown error keeps gh's stdout (status line, headers, body) and stderr.
+ */
 export function ghRunner(args) {
   try {
-    return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync('gh', [...args, '--include'], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
   } catch (err) {
     const detail = String(err.stderr ?? '').trim() || err.message;
-    throw new Error(`gh ${args[0]} ${args[1]} failed: ${detail.split('\n')[0]}`);
+    const failure = new Error(`gh ${args[0]} ${args[1]} failed: ${detail.split('\n')[0]}`);
+    failure.stdout = String(err.stdout ?? '');
+    failure.stderr = String(err.stderr ?? '');
+    throw failure;
   }
+}
+
+/**
+ * Split `gh api --include` output into `{ status, headers, body }`, header names lower-cased.
+ * Output with no status line is taken as a bare body.
+ */
+function parseResponse(text) {
+  if (!text.startsWith('HTTP/')) return { status: null, headers: {}, body: text };
+  const split = /\r?\n\r?\n/.exec(text);
+  const head = split ? text.slice(0, split.index) : text;
+  const body = split ? text.slice(split.index + split[0].length) : '';
+  const [statusLine, ...lines] = head.split(/\r?\n/);
+  const headers = {};
+  for (const line of lines) {
+    const colon = line.indexOf(':');
+    if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  const status = Number.parseInt(statusLine.split(' ')[1], 10);
+  return { status: Number.isInteger(status) ? status : null, headers, body };
+}
+
+function graphqlRateLimited(body) {
+  try {
+    return JSON.parse(body).errors?.some((e) => e.type === 'RATE_LIMITED') === true;
+  } catch {
+    return false;
+  }
+}
+
+export const MAX_RATE_LIMIT_RETRIES = 10;
+const SECONDARY_WAIT_MS = 60_000;
+
+/**
+ * How long to wait before retrying a rate-limited response, or null when it was not rate
+ * limited. `retry-after` wins; otherwise an exhausted primary limit waits until
+ * `x-ratelimit-reset` plus a second; a limit with neither header waits a minute per attempt.
+ */
+function rateLimitWait({ status, headers, body }, stderr, nowMs, attempt) {
+  const limited =
+    status === 429 ||
+    (status === 403 && (headers['retry-after'] !== undefined || headers['x-ratelimit-remaining'] === '0' || /rate limit/i.test(body))) ||
+    (status === 200 && graphqlRateLimited(body)) ||
+    (status === null && /rate limit/i.test(stderr));
+  if (!limited) return null;
+  const retryAfter = Number.parseInt(headers['retry-after'] ?? '', 10);
+  if (Number.isInteger(retryAfter) && retryAfter >= 0) return Math.max(retryAfter * 1000, 1000);
+  const reset = Number.parseInt(headers['x-ratelimit-reset'] ?? '', 10);
+  if (headers['x-ratelimit-remaining'] === '0' && Number.isInteger(reset)) return Math.max(reset * 1000 - nowMs + 1000, 1000);
+  return SECONDARY_WAIT_MS * attempt;
+}
+
+/** Block the thread for `ms` milliseconds; the whole collector is synchronous. */
+export function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Wrap a gh runner so a rate-limited call waits as the limit headers say and is retried, up to
+ * `MAX_RATE_LIMIT_RETRIES` times. Returns a runner that gives back the response body only.
+ */
+export function withBackoff(run, { sleep = sleepSync, clock = Date.now, log = () => {} } = {}) {
+  return (args) => {
+    for (let attempt = 1; ; attempt += 1) {
+      let response;
+      let stderr = '';
+      let failure = null;
+      try {
+        response = parseResponse(run(args));
+      } catch (err) {
+        failure = err;
+        stderr = String(err.stderr ?? '');
+        response = parseResponse(String(err.stdout ?? ''));
+      }
+      const wait = rateLimitWait(response, stderr, clock(), attempt);
+      if (wait === null) {
+        if (failure) throw failure;
+        return response.body;
+      }
+      if (attempt > MAX_RATE_LIMIT_RETRIES) {
+        throw new Error(`GitHub is still rate limiting after ${MAX_RATE_LIMIT_RETRIES} retries; run again later to resume`);
+      }
+      log(`GitHub rate limit hit; waiting ${Math.ceil(wait / 1000)} s before retrying.`);
+      sleep(wait);
+    }
+  };
 }
 
 export function currentLogin(run = ghRunner) {
@@ -166,8 +264,9 @@ function prDetails(run, pr) {
  *
  * The cursor advances after each month, so an interrupted backfill resumes where it stopped.
  */
-export function githubReader({ config, todayDate, nowMs, run = ghRunner, login }) {
+export function githubReader({ config, todayDate, nowMs, run = ghRunner, login, sleep, clock, log }) {
   const utcToday = dateInZone(nowMs, 'UTC');
+  const gh = withBackoff(run, { sleep, clock, log });
   return {
     source: 'github',
     file: PRS_FILE,
@@ -176,11 +275,11 @@ export function githubReader({ config, todayDate, nowMs, run = ghRunner, login }
       fetchMergedPrs({
         config,
         todayDate,
-        run,
-        login: login ?? currentLogin(run),
+        run: gh,
+        login: login ?? currentLogin(gh),
         ...(resume ? { from: cursor.searchedThrough } : {}),
         onMonth({ range, prs }) {
-          const fresh = prs.filter((pr) => !has(pr.id)).map((pr) => ({ ...pr, ...prDetails(run, pr) }));
+          const fresh = prs.filter((pr) => !has(pr.id)).map((pr) => ({ ...pr, ...prDetails(gh, pr) }));
           const searchedThrough = range.to < utcToday ? range.to : utcToday;
           save(fresh, { baseline: config.baseline, searchedThrough });
         },

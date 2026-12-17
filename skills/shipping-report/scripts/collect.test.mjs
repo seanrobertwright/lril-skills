@@ -88,14 +88,43 @@ function fakeGh(nodes) {
   return { run, calls };
 }
 
-function runAt(dir, gh, iso) {
+function runAt(dir, gh, iso, { sleep = () => {}, log = () => {} } = {}) {
   const nowMs = parseTimestamp(iso);
   const todayDate = iso.slice(0, 10);
   return collect({
     dir,
-    readers: [githubReader({ config, todayDate, nowMs, run: gh.run, login: 'me', sleep: () => {}, log: () => {} })],
+    readers: [githubReader({ config, todayDate, nowMs, clock: () => nowMs, run: gh.run, login: 'me', sleep, log })],
   });
 }
+
+/**
+ * What `gh api --include` leaves behind when GitHub refuses a call: gh exits non-zero, and its
+ * stdout holds the status line, the response headers and the body.
+ */
+function ghFailure(status, headers, body) {
+  const head = [`HTTP/2.0 ${status}`, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`)].join('\r\n');
+  const err = new Error(`gh: request failed (HTTP ${status})`);
+  err.stdout = `${head}\r\n\r\n${JSON.stringify(body)}`;
+  err.stderr = `gh: ${body.message} (HTTP ${status})`;
+  return err;
+}
+
+/** Wrap a fake gh so its first `times` calls matching `when(args)` fail with `failure()`. */
+function failingFirst(gh, times, when, failure) {
+  let left = times;
+  return {
+    ...gh,
+    run(args) {
+      if (left > 0 && when(args)) {
+        left -= 1;
+        throw failure();
+      }
+      return gh.run(args);
+    },
+  };
+}
+
+const isSearch = (args) => args.some((a) => a.startsWith('q='));
 
 describe('collect with the GitHub reader', () => {
   it('fetches PR details once; a second run with no new data makes no detail calls', () =>
@@ -160,5 +189,84 @@ describe('an interrupted run', () => {
       assert.deepEqual(gh.calls.searches, ['2026-01-31..2026-01-31', '2026-02-01..2026-02-21']);
       assert.deepEqual(gh.calls.details, ['acme/app#2']);
       assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1', 'acme/app#2']);
+    }));
+});
+
+describe('GitHub rate limits', () => {
+  it('waits until the primary limit resets, then retries the call', () =>
+    withStore((dir) => {
+      const iso = '2026-03-10T12:00:00Z';
+      const resetSec = parseTimestamp(iso) / 1000 + 90;
+      const gh = fakeGh([node('acme/app', 1, '2026-03-04T10:00:00Z')]);
+      const limited = failingFirst(gh, 1, isSearch, () =>
+        ghFailure(403, { 'X-Ratelimit-Remaining': '0', 'X-Ratelimit-Reset': String(resetSec) }, { message: 'API rate limit exceeded' }),
+      );
+      const waits = [];
+      const logs = [];
+      runAt(dir, limited, iso, { sleep: (ms) => waits.push(ms), log: (m) => logs.push(m) });
+      // 90 s to the reset, plus a second of margin.
+      assert.deepEqual(waits, [91_000]);
+      assert.match(logs.join('\n'), /rate limit/i);
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
+      assert.equal(gh.calls.searches.length, 4, 'every month was still searched');
+    }));
+
+  it('honours retry-after on a secondary limit, including on a PR-detail call', () =>
+    withStore((dir) => {
+      const gh = fakeGh([node('acme/app', 1, '2026-03-04T10:00:00Z')]);
+      const limited = failingFirst(gh, 2, (args) => !isSearch(args), () =>
+        ghFailure(429, { 'Retry-After': '30' }, { message: 'You have exceeded a secondary rate limit' }),
+      );
+      const waits = [];
+      runAt(dir, limited, '2026-03-10T12:00:00Z', { sleep: (ms) => waits.push(ms) });
+      assert.deepEqual(waits, [30_000, 30_000]);
+      assert.deepEqual(readPrs(dir).map((p) => [p.id, p.headRef]), [['acme/app#1', 'feat/1']]);
+    }));
+
+  it('waits on a GraphQL RATE_LIMITED answer that comes back with status 200', () =>
+    withStore((dir) => {
+      const iso = '2026-03-10T12:00:00Z';
+      const resetSec = parseTimestamp(iso) / 1000 + 600;
+      const gh = fakeGh([node('acme/app', 1, '2026-03-04T10:00:00Z')]);
+      let first = true;
+      const limited = {
+        run(args) {
+          if (first && isSearch(args)) {
+            first = false;
+            const body = { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] };
+            return `HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: ${resetSec}\r\n\r\n${JSON.stringify(body)}`;
+          }
+          return gh.run(args);
+        },
+      };
+      const waits = [];
+      runAt(dir, limited, iso, { sleep: (ms) => waits.push(ms) });
+      assert.deepEqual(waits, [601_000]);
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
+    }));
+
+  it('gives up only after repeated limits, keeping what it stored so the next run resumes', () =>
+    withStore((dir) => {
+      const nodes = [node('acme/app', 1, '2026-01-10T10:00:00Z'), node('acme/app', 2, '2026-02-10T10:00:00Z')];
+      const gh = fakeGh(nodes);
+      const stuck = failingFirst(gh, Infinity, (args) => args.includes('number=2'), () =>
+        ghFailure(403, { 'Retry-After': '5' }, { message: 'secondary rate limit' }),
+      );
+      const waits = [];
+      assert.throws(
+        () => runAt(dir, stuck, '2026-02-20T12:00:00Z', { sleep: (ms) => waits.push(ms) }),
+        /still rate limiting after 10 retries; run again later to resume/,
+      );
+      assert.equal(waits.length, 10);
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
+    }));
+
+  it('does not retry a failure that is not a rate limit', () =>
+    withStore((dir) => {
+      const gh = fakeGh([node('acme/app', 1, '2026-03-04T10:00:00Z')]);
+      const broken = failingFirst(gh, 1, isSearch, () => ghFailure(404, {}, { message: 'Not Found' }));
+      const waits = [];
+      assert.throws(() => runAt(dir, broken, '2026-03-10T12:00:00Z', { sleep: (ms) => waits.push(ms) }), /HTTP 404/);
+      assert.deepEqual(waits, []);
     }));
 });
