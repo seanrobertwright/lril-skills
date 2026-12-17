@@ -41,6 +41,25 @@ describe('parseConfig', () => {
     assert.ok(problems.includes('timeZone: missing'));
     assert.ok(problems.some((p) => /^exclude\[0\]: "no-slash" is not in owner\/repo form/.test(p)));
   });
+  it('accepts the optional keys the stamp hook and installer read', () => {
+    const raw = {
+      ...good,
+      factory: { workflows: ['software-factory*'], packs: ['factory'] },
+      sweepRoots: ['~/Projects', 'E:/Projects'],
+    };
+    const parsed = parseConfig(raw);
+    assert.deepEqual(parsed.factory, raw.factory);
+    assert.deepEqual(parsed.sweepRoots, raw.sweepRoots);
+    assert.deepEqual(parseConfig({ ...good, factory: { packs: ['factory'] } }).factory, { packs: ['factory'] });
+  });
+  it('rejects a malformed factory matcher or sweep root, naming the key', () => {
+    assert.match(problemsOf({ ...good, factory: ['x'] })[0], /^factory: must be an object/);
+    assert.match(problemsOf({ ...good, factory: { flows: [] } })[0], /^factory\.flows: unknown key/);
+    assert.match(problemsOf({ ...good, factory: { packs: 'factory' } })[0], /^factory\.packs: must be a list/);
+    assert.match(problemsOf({ ...good, factory: { workflows: [''] } })[0], /^factory\.workflows\[0\]: must not be empty/);
+    assert.match(problemsOf({ ...good, sweepRoots: '~/Projects' })[0], /^sweepRoots: must be a list/);
+    assert.match(problemsOf({ ...good, sweepRoots: [' '] })[0], /^sweepRoots\[0\]: must not be empty/);
+  });
   it('rejects a non-object', () => {
     assert.throws(() => parseConfig([]), ConfigError);
   });

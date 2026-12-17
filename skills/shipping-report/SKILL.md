@@ -53,13 +53,15 @@ Do not add numbers of your own. Everything the user sees comes from the script.
 
 ## Settings
 
-`~/.productivity/config.json` holds exactly these keys. Anything else stops the run.
+`~/.productivity/config.json` holds these keys. Any other key stops the run.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `baseline` | `"2026-01-01"` | First day to count, `YYYY-MM-DD`. The charts start here, or at the first merged PR if that is later. |
 | `exclude` | `[]` | Repos to leave out of every number, as `"owner/repo"`. Case does not matter. |
 | `timeZone` | the system zone on first run | IANA zone such as `"America/New_York"`. Weeks are ISO weeks (Monday start) of the merge date in this zone. |
+| `factory` | not set | Optional. The Software Factory matcher used by the stamp hook: `{ "workflows": [...], "packs": [...] }`, lists of name globs. See [HOOK.md](HOOK.md). |
+| `sweepRoots` | not set | Optional. Folders the hook installer sweeps for existing repos. See [HOOK.md](HOOK.md). |
 
 Set `SHIPPING_REPORT_HOME` to keep the data somewhere other than `~/.productivity/`. All data stays
 outside every repo, so personal metrics are never committed.
