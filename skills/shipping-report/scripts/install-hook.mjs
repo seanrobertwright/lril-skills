@@ -3,6 +3,7 @@
  * Installs the Shipped-Via stamp hook (`stamp-hook.mjs`) for /shipping-report.
  *
  * Usage: install-hook.mjs [--dry-run] [--root <dir>]...
+ *        install-hook.mjs --check      say whether the hook is installed; changes nothing
  *
  * - Copies the stamp script into the data folder (`$SHIPPING_REPORT_HOME`, else `~/.productivity`)
  *   as `hooks/stamp-hook.mjs`, so the hook keeps working wherever this skill lives.
@@ -20,7 +21,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { comparable, dataDir as sharedDataDir } from './stamp-hook.mjs';
 
 const STAMP_SOURCE = fileURLToPath(new URL('./stamp-hook.mjs', import.meta.url));
@@ -44,7 +45,15 @@ const DRY_RUN_LABEL = Object.freeze({
   [Outcome.skipped]: Outcome.skipped,
 });
 
-class InstallError extends Error {}
+/** A failure the installer explains. `usage` marks a bad command line. */
+class InstallError extends Error {
+  constructor(message, { usage = false } = {}) {
+    super(message);
+    this.usage = usage;
+  }
+}
+
+const USAGE = 'usage: install-hook.mjs [--dry-run] [--root <dir>]... | --check';
 
 function git(args, cwd) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
@@ -195,24 +204,57 @@ function sweep(roots, stampPath, dryRun) {
   return results;
 }
 
-/** Parse the command line: `--root <dir>` (repeatable) and `--dry-run`. Anything else is an error. */
+/**
+ * Parse the command line: `--root <dir>` (repeatable) and `--dry-run`, or `--check` alone.
+ * Anything else is an error.
+ */
 function parseArgs(argv) {
   const roots = [];
   let dryRun = false;
+  let check = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--dry-run') {
       dryRun = true;
+    } else if (arg === '--check') {
+      check = true;
     } else if (arg === '--root') {
       const value = argv[i + 1];
-      if (value === undefined || value.trim() === '') throw new InstallError('--root needs a folder path');
+      if (value === undefined || value.trim() === '') throw new InstallError('--root needs a folder path', { usage: true });
       roots.push(path.resolve(value));
       i += 1;
     } else {
-      throw new InstallError(`unknown argument ${arg} (usage: install-hook.mjs [--dry-run] [--root <dir>]...)`);
+      throw new InstallError(`unknown argument ${arg} (${USAGE})`, { usage: true });
     }
   }
-  return { roots, dryRun };
+  if (check && argv.length > 1) throw new InstallError(`--check takes no other arguments (${USAGE})`, { usage: true });
+  return { roots, dryRun, check };
+}
+
+/**
+ * Whether the stamp hook is installed: the stamp copied to the data folder, and both hooks in the
+ * template folder git's global `init.templateDir` names, with no global or system
+ * `core.hooksPath` to stop git running them. Reads only; returns `{ installed, problems }`. It
+ * cannot tell whether every existing repo was swept.
+ */
+export function hookStatus(env) {
+  const problems = [];
+  const stampPath = path.join(dataDir(env), 'hooks', 'stamp-hook.mjs');
+  if (!fs.existsSync(stampPath)) problems.push(`no stamp at ${stampPath}`);
+  const template = git(['config', '--global', '--path', '--get', 'init.templateDir']);
+  if (template.status !== 0 || template.out === '') {
+    problems.push('init.templateDir is not set');
+  } else {
+    for (const hook of HOOK_NAMES) {
+      const current = readIfFile(path.join(path.resolve(template.out), 'hooks', hook));
+      if (current === null || !current.includes(MARKER)) problems.push(`no ${hook} stamp hook in ${template.out}`);
+    }
+  }
+  for (const scope of ['--system', '--global']) {
+    const set = git(['config', scope, '--get', 'core.hooksPath']);
+    if (set.status === 0) problems.push(`core.hooksPath is set in ${scope.slice(2)} git config (${set.out})`);
+  }
+  return { installed: problems.length === 0, problems };
 }
 
 /**
@@ -243,7 +285,10 @@ function configuredRoots(data) {
 }
 
 export function install(env, argv) {
-  const args = parseArgs(argv);
+  return installWith(env, parseArgs(argv));
+}
+
+function installWith(env, args) {
   const data = dataDir(env);
   const roots = args.roots.length ? args.roots : (configuredRoots(data) ?? defaultRoots(env));
   // With a global or system hooks path, git never runs a repo's own hooks, so installing is
@@ -279,24 +324,37 @@ export function install(env, argv) {
   return { dryRun, stampPath, templateDir, setTemplateDir, template, roots, repos };
 }
 
-function main() {
+/**
+ * Run the installer for a command line and print what it did (or, with `--dry-run`, what it would
+ * do; with `--check`, whether the hook is installed). Returns the exit code: 0 done, 1 failure,
+ * `usageExit` for a bad command line.
+ */
+export function runInstaller(argv, env, { out = console.log, err = console.error, usageExit = 1 } = {}) {
   try {
-    const result = install(process.env, process.argv.slice(2));
+    const args = parseArgs(argv);
+    if (args.check) {
+      const status = hookStatus(env);
+      out(status.installed ? 'Stamp hook: installed' : `Stamp hook: not installed (${status.problems.join('; ')})`);
+      return 0;
+    }
+    const result = installWith(env, args);
     const would = result.dryRun ? 'would ' : '';
     const label = (outcome) => (result.dryRun ? DRY_RUN_LABEL[outcome] : outcome);
     const line = (r, where) => `${label(r.outcome)}: ${where}${r.hook ? ` [${r.hook}]` : ''}${r.reason ? ` (${r.reason})` : ''}`;
-    if (result.dryRun) console.log('dry run: nothing has been changed');
-    console.log(`${would}copy the stamp to ${result.stampPath}`);
-    console.log(`${would}${result.setTemplateDir ? 'set' : 'keep'} init.templateDir: ${result.templateDir}`);
-    for (const r of result.template) console.log(line(r, `template hooks in ${result.templateDir}`));
-    console.log(`sweep roots: ${result.roots.join(', ')}`);
-    for (const r of result.repos) console.log(line(r, r.repo));
+    if (result.dryRun) out('dry run: nothing has been changed');
+    out(`${would}copy the stamp to ${result.stampPath}`);
+    out(`${would}${result.setTemplateDir ? 'set' : 'keep'} init.templateDir: ${result.templateDir}`);
+    for (const r of result.template) out(line(r, `template hooks in ${result.templateDir}`));
+    out(`sweep roots: ${result.roots.join(', ')}`);
+    for (const r of result.repos) out(line(r, r.repo));
     return 0;
-  } catch (err) {
-    if (!(err instanceof InstallError)) throw err;
-    console.error(`install-hook: ${err.message}`);
-    return 1;
+  } catch (e) {
+    if (!(e instanceof InstallError)) throw e;
+    err(`install-hook: ${e.message}`);
+    return e.usage ? usageExit : 1;
   }
 }
 
-process.exitCode = main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  process.exitCode = runInstaller(process.argv.slice(2), process.env);
+}
