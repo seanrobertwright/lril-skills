@@ -122,9 +122,14 @@ export function isImplementRun(run) {
   return IMPLEMENT_RE.test(run.workflow ?? '');
 }
 
+/** A completed run with a repo, the only kind of run that can be placed against a PR. */
+function isCompletedRunWithRepo(run) {
+  return run.status === 'completed' && Boolean(run.repo);
+}
+
 /** A completed implement run with a repo: the runs the match rate counts. */
 function isCompletedImplementRun(run) {
-  return run.status === 'completed' && isImplementRun(run) && Boolean(run.repo);
+  return isCompletedRunWithRepo(run) && isImplementRun(run);
 }
 
 /**
@@ -132,8 +137,7 @@ function isCompletedImplementRun(run) {
  * that can match a PR.
  */
 function isMatchableRun(run, isFactory) {
-  const kind = isImplementRun(run) || isFactory(run);
-  return run.status === 'completed' && kind && Boolean(run.repo) && Number.isInteger(run.ticket);
+  return isCompletedRunWithRepo(run) && (isImplementRun(run) || isFactory(run)) && Number.isInteger(run.ticket);
 }
 
 /** A repo name compared case-insensitively, as GitHub does. */
@@ -324,27 +328,32 @@ function datedEvents(events, from, to) {
  * The same-period comparison: every channel measured over the same weeks, the whole ISO weeks
  * that start on or after Archon was adopted (the `archon` entry's date in events.yaml, or
  * ARCHON_ADOPTED when it has none). The week Archon arrived in is left out, because part of it
- * came before. See the model notes at the top for the shape.
+ * came before. See the model notes at the top for the shape. `effortInputs` are effortOf's
+ * inputs besides the PRs and weeks.
  */
-function comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate, isFactory }) {
+function comparisonOf({ rows, weeks, events, effortInputs }) {
+  const { config, todayDate } = effortInputs;
   const since = events.find((e) => e.channel === 'archon' && e.date !== null)?.date ?? ARCHON_ADOPTED;
   const periodWeeks = weeks.filter((w) => w.start >= since);
   const inPeriod = new Set(periodWeeks.map((w) => w.week));
   const periodRows = rows.filter((r) => inPeriod.has(r.week));
   const periodConfig = { ...config, baseline: periodWeeks.length ? periodWeeks[0].start : since };
-  const effort = effortOf({ prs: periodRows, sessions, archonRuns, archonProblem, config: periodConfig, todayDate, isFactory });
+  const effort = effortOf({ ...effortInputs, prs: periodRows, config: periodConfig });
   const quality = qualityRates(periodRows, []);
-  const figures = (prs, rates, leverage) => ({
-    merged: prs.length,
-    stamped: prs.filter((pr) => pr.confidence === Confidence.STAMPED).length,
-    perWeek: periodWeeks.length ? prs.length / periodWeeks.length : null,
-    medianPrTimeHours: median(prs.map((pr) => pr.prTimeHours)),
-    medianLeadTimeHours: linkageSummary(prs).medianLeadTimeHours,
-    issueClosingShare: prs.length ? linkageSummary(prs).issueClosingPrs / prs.length : null,
-    ...Object.fromEntries(RATE_FIELDS.map(({ key }) => [key, rates[key]])),
-    prsPerHandsOnHour: leverage.prsPerHandsOnHour,
-    tokensPerPr: leverage.tokensPerPr,
-  });
+  const figures = (prs, rates, leverage) => {
+    const linkage = linkageSummary(prs);
+    return {
+      merged: prs.length,
+      stamped: prs.filter((pr) => pr.confidence === Confidence.STAMPED).length,
+      perWeek: periodWeeks.length ? prs.length / periodWeeks.length : null,
+      medianPrTimeHours: median(prs.map((pr) => pr.prTimeHours)),
+      medianLeadTimeHours: linkage.medianLeadTimeHours,
+      issueClosingShare: prs.length ? linkage.issueClosingPrs / prs.length : null,
+      ...Object.fromEntries(RATE_FIELDS.map(({ key }) => [key, rates[key]])),
+      prsPerHandsOnHour: leverage.prsPerHandsOnHour,
+      tokensPerPr: leverage.tokensPerPr,
+    };
+  };
   const channels = quality.channels.map((rates) => {
     const prs = periodRows.filter((r) => r.channel === rates.channel);
     const leverage = effort.channels.find((c) => c.channel === rates.channel);
@@ -453,7 +462,8 @@ export function analyze({
         });
 
   const rows = counted.map(({ mergedMs, quality, ...rest }) => ({ ...rest, ...flags.get(rest.id) }));
-  const comparison = comparisonOf({ rows, weeks, events, sessions, archonRuns, archonProblem, config, todayDate, isFactory });
+  const effortInputs = { sessions, archonRuns, archonProblem, config, todayDate, isFactory };
+  const comparison = comparisonOf({ rows, weeks, events, effortInputs });
 
   return {
     range: { from, to: todayDate, timeZone },
@@ -478,7 +488,7 @@ export function analyze({
     },
     prs: rows,
     quality: qualityRates(rows, weeks),
-    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate, isFactory, weeks }),
+    effort: effortOf({ ...effortInputs, prs: rows, weeks }),
     comparison,
     factory: {
       configured: factoryConfigured(config),
