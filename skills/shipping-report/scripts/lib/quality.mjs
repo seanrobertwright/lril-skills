@@ -12,9 +12,13 @@
  * - Follow-up: a `fix:` PR (conventional-commit title, scope and `!` allowed) in the same repo,
  *   merged after the PR and no more than FOLLOW_UP_DAYS calendar days later in the report's time
  *   zone, that touches one of the PR's files or names an issue the PR closes.
+ * - Churn: review rounds are reviews submitted before the merge by anyone but the PR's author
+ *   (bots such as Copilot count; pending drafts do not). Failed checks are CI check runs on the
+ *   PR's commits that completed before the merge with a failing conclusion. Both are null for a
+ *   PR without a `quality` record, because nothing was fetched for it.
  */
 
-import { addDays } from './dates.mjs';
+import { addDays, parseTimestamp } from './dates.mjs';
 
 export const FOLLOW_UP_DAYS = 14;
 
@@ -72,9 +76,28 @@ function isFollowUp(fix, pr) {
   return closedIssues(pr).some((issue) => names(texts, fix.repo, issue));
 }
 
+function beforeMerge(timestamp, pr) {
+  const ms = parseTimestamp(timestamp);
+  return ms !== null && ms <= pr.mergedMs;
+}
+
+function reviewRounds(pr) {
+  const q = pr.quality;
+  if (!q) return null;
+  const author = String(q.author ?? '').toLowerCase();
+  return (q.reviews ?? []).filter(
+    (r) => r.state !== 'PENDING' && String(r.author ?? '').toLowerCase() !== author && beforeMerge(r.submittedAt, pr),
+  ).length;
+}
+
+function failedChecks(pr) {
+  if (!pr.quality) return null;
+  return (pr.quality.failedChecks ?? []).filter((c) => beforeMerge(c.completedAt, pr)).length;
+}
+
 /**
  * Per-PR flags for `counted` (each with repo, number, mergedMs, mergedDate, quality). Returns a Map from PR id
- * to `{ revertedBy, followUps }`, ids in merge order.
+ * to `{ revertedBy, followUps, reviewRounds, failedChecks }`, ids in merge order.
  */
 export function qualityFlags(counted) {
   const ordered = [...counted].sort((a, b) => a.mergedMs - b.mergedMs || a.id.localeCompare(b.id));
@@ -86,7 +109,7 @@ export function qualityFlags(counted) {
       .filter((r) => r.id !== pr.id && r.mergedMs > pr.mergedMs && names(textsOf(r), r.repo, pr))
       .map((r) => r.id);
     const followUps = fixes.filter((f) => isFollowUp(f, pr)).map((f) => f.id);
-    flags.set(pr.id, { revertedBy, followUps });
+    flags.set(pr.id, { revertedBy, followUps, reviewRounds: reviewRounds(pr), failedChecks: failedChecks(pr) });
   }
   return flags;
 }

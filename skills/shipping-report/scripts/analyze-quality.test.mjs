@@ -122,3 +122,32 @@ describe('analyze: a PR that is both reverted and followed up', () => {
     assert.deepEqual(byNumber(model, 1).followUps, ['acme/app#2']);
   });
 });
+
+describe('analyze: churn', () => {
+  it('counts review rounds and failed CI check runs before merge, per PR', () => {
+    const original = pr('2026-03-03', {
+      number: 1,
+      quality: quality({
+        reviews: [
+          { author: 'copilot-pull-request-reviewer', state: 'COMMENTED', submittedAt: '2026-03-03T11:10:00Z' },
+          { author: 'me', state: 'COMMENTED', submittedAt: '2026-03-03T11:20:00Z' },
+          { author: 'alice', state: 'CHANGES_REQUESTED', submittedAt: '2026-03-03T11:30:00Z' },
+          { author: 'alice', state: 'APPROVED', submittedAt: '2026-03-03T11:50:00Z' },
+          { author: 'alice', state: 'COMMENTED', submittedAt: '2026-03-03T13:00:00Z' },
+          { author: 'bob', state: 'PENDING', submittedAt: null },
+        ],
+        failedChecks: [
+          { name: 'test', conclusion: 'FAILURE', completedAt: '2026-03-03T11:15:00Z' },
+          { name: 'lint', conclusion: 'TIMED_OUT', completedAt: '2026-03-03T11:40:00Z' },
+          { name: 'test', conclusion: 'FAILURE', completedAt: '2026-03-03T12:30:00Z' },
+        ],
+      }),
+    });
+    const bare = pr('2026-03-04', { number: 2 });
+    const model = analyze({ config, todayDate: '2026-03-31', prs: [original, bare] });
+    assert.equal(byNumber(model, 1).reviewRounds, 3);
+    assert.equal(byNumber(model, 1).failedChecks, 2);
+    assert.equal(byNumber(model, 2).reviewRounds, null);
+    assert.equal(byNumber(model, 2).failedChecks, null);
+  });
+});
