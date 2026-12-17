@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { startupEnv, trailers } from './test-support.mjs';
 
 const HOOK = fileURLToPath(new URL('./stamp-hook.mjs', import.meta.url));
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-hook-'));
@@ -23,8 +24,8 @@ function freshDir(...parts) {
  * the tests (an Archon run, a Quay pane, a cloud session) never leak into a case.
  */
 function cleanEnv(extra = {}) {
-  const env = {};
-  for (const key of ['PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'HOME', 'USERPROFILE', 'TEMP', 'TMP']) {
+  const env = startupEnv();
+  for (const key of ['HOME', 'USERPROFILE']) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
   // A data folder with no config unless a case writes one.
@@ -43,13 +44,6 @@ function runHook({ message = 'Add a feature\n', env = cleanEnv(), cwd = freshDir
   });
   const written = fs.existsSync(msgFile) ? fs.readFileSync(msgFile, 'utf8') : null;
   return { status: result.status, stderr: result.stderr, message: written, msgFile, cwd, env };
-}
-
-function trailers(message, key) {
-  return message
-    .split('\n')
-    .filter((line) => line.startsWith(`${key}:`))
-    .map((line) => line.slice(key.length + 1).trim());
 }
 
 describe('stamp hook', () => {

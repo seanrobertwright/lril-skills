@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { startupEnv, trailers } from './test-support.mjs';
 
 const INSTALLER = fileURLToPath(new URL('./install-hook.mjs', import.meta.url));
 const tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'install-hook-')));
@@ -21,13 +22,7 @@ function sandbox() {
   const root = path.join(tmpRoot, `box-${seq}`);
   const home = path.join(root, 'home');
   fs.mkdirSync(home, { recursive: true });
-  const env = {};
-  // Only what programs need to start (PATHEXT lets Windows programs find git). Nothing that
-  // carries git config, such as GIT_CONFIG_COUNT, or a channel signal is passed through.
-  const keep = ['PATH', 'Path', 'PATHEXT', 'COMSPEC', 'SYSTEMROOT', 'SystemRoot', 'TEMP', 'TMP', 'LOCALAPPDATA', 'APPDATA'];
-  for (const key of keep) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
+  const env = startupEnv();
   Object.assign(env, {
     HOME: home,
     USERPROFILE: home,
@@ -65,12 +60,7 @@ function sandbox() {
   return { root, home, env, run, git, install, repo, commit };
 }
 
-function shippedVia(message) {
-  return message
-    .split('\n')
-    .filter((l) => l.startsWith('Shipped-Via:'))
-    .map((l) => l.slice('Shipped-Via:'.length).trim());
-}
+const shippedVia = (message) => trailers(message, 'Shipped-Via');
 
 describe('install-hook', () => {
   it('sets init.templateDir so a newly initialised repo stamps its commits', () => {
