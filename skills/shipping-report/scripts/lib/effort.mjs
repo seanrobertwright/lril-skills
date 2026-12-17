@@ -113,7 +113,7 @@ const UNREAD = {
  * The effort section of the report model:
  *   { gapMinutes, handsOnHours, sessions,
  *     channels: [{ channel, merged, prsPerHandsOnHour, tokens, tokensPerPr }],   // every channel in CHANNELS
- *     total: { merged, prsPerHandsOnHour },
+ *     total: { merged, prsPerHandsOnHour, tokens, tokensPerPr },
  *     archon: { available, runs, wastedRuns, wastedRate, tokens, wastedTokens, costUsd, costPerPrUsd } }
  */
 export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate }) {
@@ -135,7 +135,12 @@ export function effortOf({ prs, sessions, archonRuns, archonProblem, config, tod
     gapMinutes: GAP_MINUTES,
     ...hands,
     channels,
-    total: { merged: prs.length, prsPerHandsOnHour: ratio(prs.length, hands.handsOnHours) },
+    total: {
+      merged: prs.length,
+      prsPerHandsOnHour: ratio(prs.length, hands.handsOnHours),
+      tokens: archon.tokens,
+      tokensPerPr: archon.tokens === null ? null : ratio(archon.tokens, prs.length),
+    },
     archon,
   };
 }
