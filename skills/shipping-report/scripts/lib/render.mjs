@@ -623,6 +623,16 @@ function comparisonSection(comparison) {
 <table><thead><tr>${COMPARISON_HEADERS}</tr></thead><tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${comparisonCells(comparison.total)}</tr></tfoot></table>`;
 }
 
+/**
+ * The factory channel's state for both renderers: null while it has no runs and no merged PRs
+ * ("no runs yet"), else `{ runs, prs }` phrases, with `runs` null when Archon could not be read.
+ */
+function factoryState(factory) {
+  if (factory.runs === 0 && factory.mergedPrs === 0) return null;
+  const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+  return { runs: factory.runs === null ? null : count(factory.runs, 'factory run'), prs: count(factory.mergedPrs, 'merged PR') };
+}
+
 /** The Software Factory channel: a "no runs yet" placeholder until a run or a PR matches. */
 function factorySection(factory) {
   if (!factory) return '';
@@ -630,11 +640,12 @@ function factorySection(factory) {
   const matcher = factory.configured
     ? 'The factory matcher in config.json is set.'
     : 'No factory matcher is set: add a "factory" key to config.json with the workflow or pack names to match.';
-  if (factory.runs === 0 && factory.mergedPrs === 0) {
+  const state = factoryState(factory);
+  if (state === null) {
     return `${head}\n<p><strong>Software Factory: no runs yet.</strong></p>\n<p class="note">No Archon run in this range matches the factory matcher on its workflow or pack name, and no PR is stamped factory. ${esc(matcher)} Give the Software Factory entry in events.yaml a date when you adopt it, and it appears as a marker on every chart.</p>`;
   }
-  const runs = factory.runs === null ? 'Archon runs could not be read' : `${factory.runs} factory run${factory.runs === 1 ? '' : 's'}`;
-  const prs = `${factory.mergedPrs} merged PR${factory.mergedPrs === 1 ? '' : 's'}`;
+  const runs = state.runs ?? 'Archon runs could not be read';
+  const prs = state.prs;
   const split = factory.mergedPrs ? ` (${stampSplit(factory.mergedPrs, factory.stampedPrs)})` : '';
   return `${head}\n<p>${esc(runs)}; ${esc(prs)}${esc(split)}.</p>\n<p class="note">Factory runs are Archon runs that match the factory matcher in config.json on their workflow or pack name. A PR is factory when its commits are stamped factory or a factory run matches its ticket. Its figures are in every channel table above and below.</p>`;
 }
@@ -832,11 +843,8 @@ export function renderMarkdown(model, htmlPath) {
     }
   }
   if (factory) {
-    if (factory.runs === 0 && factory.mergedPrs === 0) lines.push('- Software Factory: no runs yet');
-    else {
-      const runs = factory.runs === null ? 'runs not read' : `${factory.runs} factory run${factory.runs === 1 ? '' : 's'}`;
-      lines.push(`- Software Factory: ${runs}, ${factory.mergedPrs} merged PR${factory.mergedPrs === 1 ? '' : 's'}`);
-    }
+    const state = factoryState(factory);
+    lines.push(state === null ? '- Software Factory: no runs yet' : `- Software Factory: ${state.runs ?? 'runs not read'}, ${state.prs}`);
   }
   const dropped = Object.entries(totals.dropped ?? {}).filter(([, n]) => n > 0);
   if (model.quality) {

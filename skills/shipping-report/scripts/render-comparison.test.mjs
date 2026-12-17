@@ -199,4 +199,10 @@ describe('renderMarkdown: comparison and factory', () => {
     assert.match(summary, /^- Since Archon, same 2 weeks from 2026-10-12: merged PRs a week by channel: archon 0\.5, local \(terminal or Quay\) 1\.0$/m);
     assert.match(summary, /^- Software Factory: no runs yet$/m);
   });
+
+  it('gives the same factory state in the dashboard and in chat when runs could not be read', () => {
+    const model = { ...fullModel(), factory: { configured: true, runs: null, mergedPrs: 2, stampedPrs: 2 } };
+    assert.match(section(renderHtml(model), 'Software Factory'), /Archon runs could not be read; 2 merged PRs \(2 stamped\)/);
+    assert.match(renderMarkdown(model), /^- Software Factory: runs not read, 2 merged PRs$/m);
+  });
 });
