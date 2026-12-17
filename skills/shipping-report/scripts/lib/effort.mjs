@@ -15,7 +15,8 @@
  * Archon run is hands-on time too), so each channel's PRs are set against all the hands-on hours.
  *
  * Cost comes only from Archon run metadata, so only the archon channel has tokens; every other
- * channel's tokens are null (no record), not zero. Every Archon run that started from the
+ * channel's tokens are null (no record), not zero. The all-channels tokens per merged PR is null
+ * when any merged PR is in a channel with no token record, so unknown cost is never read as zero. Every Archon run that started from the
  * baseline to today, outside excluded repos, is charged to the archon channel whatever its
  * workflow or status, so cancelled and failed runs count as waste. A run with no readable start
  * time cannot be placed and is skipped. Tokens are input plus output; Archon's input total
@@ -127,7 +128,7 @@ export function effortOf({ prs, sessions, archonRuns, archonProblem, config, tod
       merged: prs.length,
       prsPerHandsOnHour: ratio(prs.length, hands.handsOnHours),
       tokens: archon.tokens,
-      tokensPerPr: archon.tokens === null ? null : ratio(archon.tokens, prs.length),
+      tokensPerPr: channels.some((c) => c.merged > 0 && c.tokens === null) ? null : ratio(archon.tokens, prs.length),
     },
     archon,
   };

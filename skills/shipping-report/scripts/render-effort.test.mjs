@@ -25,7 +25,7 @@ const EFFORT = {
     row('terminal', 0, 0),
     row('local', 1, 0.5),
   ],
-  total: { merged: 4, prsPerHandsOnHour: 2, tokens: 4_500_000, tokensPerPr: 1_125_000 },
+  total: { merged: 4, prsPerHandsOnHour: 2, tokens: 4_500_000, tokensPerPr: null },
   archon: {
     available: true,
     runs: 5,
@@ -74,7 +74,7 @@ describe('renderHtml: leverage and cost', () => {
     // Merged, merged PRs per hands-on hour, tokens, tokens per merged PR.
     assert.deepEqual(cells(section, 'archon'), ['3', '1.50', '4.5M', '1.5M']);
     assert.deepEqual(cells(section, 'local \\(terminal or Quay\\)'), ['1', '0.50', '—', '—']);
-    assert.deepEqual(cells(section, 'All channels'), ['4', '2.00', '4.5M', '1.1M']);
+    assert.deepEqual(cells(section, 'All channels'), ['4', '2.00', '4.5M', '—']);
     assert.doesNotMatch(section, /<td>cloud<\/td>/, 'a channel with no PRs and no tokens is left out');
     assert.match(section, /2\.0 h/, 'the hands-on hours');
     assert.match(section, /30 minutes/, 'the gap that joins sessions');

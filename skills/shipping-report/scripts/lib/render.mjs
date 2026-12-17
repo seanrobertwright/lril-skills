@@ -417,7 +417,7 @@ function effortSection(effort) {
       .join('');
   const rows = shown.map((c) => `<tr><td>${esc(channelLabel(c.channel))}</td>${cellsOf(c)}</tr>`).join('');
   return `<h2>Leverage and cost</h2>
-<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record.</p>
+<p class="note">Hands-on hours: ${esc(formatHandsOn(effort.handsOnHours))} over ${esc(effort.sessions)} sessions, from the timestamps of interactive Claude Code sessions, joined into one session while the gap stays under ${esc(effort.gapMinutes)} minutes. Sessions in Archon worktrees are machine time and add no hours. Hours are not split by channel, so each channel's merged PRs are set against all hands-on hours. Tokens come only from Archon run metadata, failed and cancelled runs included, so channels other than archon have no token record, and the all-channels tokens per merged PR is left blank while any merged PR is in such a channel.</p>
 <table><thead><tr><th scope="col">Channel</th><th scope="col">Merged</th><th scope="col">Merged PRs per hands-on hour</th><th scope="col">Tokens</th><th scope="col">Tokens per merged PR</th></tr></thead>
 <tbody>${rows}</tbody><tfoot><tr><th scope="row">All channels</th>${cellsOf(effort.total)}</tr></tfoot></table>
 ${archonRunsNote(effort.archon)}`;

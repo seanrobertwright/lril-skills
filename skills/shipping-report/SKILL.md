@@ -108,7 +108,8 @@ tokens per merged PR:
   hours. Hours are not split by channel, so each channel's PRs are set against all hands-on hours.
 - **Tokens** come only from Archon run metadata (input plus output), so only the archon channel
   has them. Every Archon run in range counts, cancelled and failed ones included, so tokens per
-  merged archon PR carry the waste.
+  merged archon PR carry the waste. The all-channels tokens per merged PR is shown only when every
+  merged PR is in a channel with a token record, so unknown cost is never counted as zero.
 - **Wasted-run rate**: cancelled plus failed Archon runs over the runs that ended.
 - **Dollar figures** are Archon's own per-run cost and are always labelled "API-equivalent": what
   the API would have charged, not what was paid.

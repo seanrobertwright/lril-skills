@@ -170,9 +170,22 @@ describe('analyze: leverage and cost by channel', () => {
     // No other channel has a token record.
     assert.equal(row('local').tokens, null);
     assert.equal(row('local').tokensPerPr, null);
-    // Over all channels, the same tokens over every merged PR.
+    // Over all channels, the recorded tokens; no per-PR figure, because four of the merged PRs
+    // are in a channel with no token record, and counting them as zero would understate the cost.
     assert.equal(model.effort.total.tokens, 22000);
-    assert.equal(model.effort.total.tokensPerPr, 22000 / 6);
+    assert.equal(model.effort.total.tokensPerPr, null);
+  });
+
+  it('gives a per-PR token figure over all channels when every merged PR has a token record', () => {
+    const archonOnly = analyze({
+      config: { ...config, exclude: ['acme/sandbox'] },
+      todayDate,
+      prs: [archonPr('2026-03-04'), archonPr('2026-03-05')],
+      archonRuns: runs,
+      transcripts: archonTranscripts,
+    });
+    assert.equal(archonOnly.effort.total.tokens, 22000);
+    assert.equal(archonOnly.effort.total.tokensPerPr, 11000);
   });
 
   it('gives the Archon wasted-run rate and its API-equivalent cost', () => {
