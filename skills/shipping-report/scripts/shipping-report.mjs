@@ -10,8 +10,9 @@
  * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
  * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
  * what is new), and one dashboard per run in reports/. Archon's run history (`archon workflow
- * runs`, run from the current folder) and Claude Code sessions in Archon worktrees are read fresh
- * on every run, offline included, to infer each PR's channel. The chat summary goes to stdout;
+ * runs`, run from the current folder) and the Claude Code sessions are read fresh on every run,
+ * offline included: Archon runs and sessions in Archon worktrees to infer each PR's channel,
+ * Archon runs for token cost, and interactive sessions for hands-on hours. The chat summary goes to stdout;
  * progress goes to stderr. Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
@@ -28,7 +29,7 @@ import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.
 import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
 import { readPrs, readRevertCommits } from './lib/store.mjs';
-import { projectsDir, readArchonTranscripts } from './lib/transcripts.mjs';
+import { projectsDir, readArchonTranscripts, readTranscriptActivity } from './lib/transcripts.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline]';
 
@@ -96,11 +97,21 @@ export function main(
     log(`Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored.`);
   }
 
-  log('Reading Archon runs and Claude Code sessions in Archon worktrees...');
+  log('Reading Archon runs and Claude Code sessions...');
   const { archonRuns, archonProblem } = archonHistory(archon, log);
   const transcripts = readArchonTranscripts(projects);
+  const sessions = readTranscriptActivity(projects);
 
-  const model = analyze({ prs: readPrs(dir), commits: readRevertCommits(dir), config, todayDate, archonRuns, archonProblem, transcripts });
+  const model = analyze({
+    prs: readPrs(dir),
+    commits: readRevertCommits(dir),
+    config,
+    todayDate,
+    archonRuns,
+    archonProblem,
+    transcripts,
+    sessions,
+  });
   const reports = path.join(dir, 'reports');
   fs.mkdirSync(reports, { recursive: true });
   const htmlPath = path.join(reports, `shipping-report-${fileStamp(nowMs)}.html`);

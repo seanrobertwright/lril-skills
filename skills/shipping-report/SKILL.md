@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, review and CI churn), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers.
 ---
 
 # Shipping Report
@@ -49,9 +49,10 @@ The script:
 - waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
   so on stderr
 - reads Archon's run history (`archon workflow runs --all --json`) and the Claude Code sessions
-  that ran in Archon worktrees (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`), on
-  every run, offline included. Archon lists runs only from inside a git checkout, so run the
-  script from one. If Archon cannot be read, the report still runs and says why.
+  (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`), on every run, offline included.
+  Archon lists runs only from inside a git checkout, so run the script from one. If Archon cannot
+  be read, the report still runs and says why. Every session file is read whole, so this step
+  takes a few seconds per gigabyte of sessions.
 - infers each PR's channel, by the first rule that applies: a completed Archon implement run in
   the PR's repo whose ticket the PR closes (`Closes #N`) or names in a `feat/issue-N` branch; a
   Claude Code session in an Archon worktree of the repo on the PR's head branch; a
@@ -94,6 +95,23 @@ poor results does not look like success:
   failing check runs, before the merge.
 
 Until a PR's channel is known it is counted as `local`.
+
+## Leverage and cost
+
+The dashboard's Leverage and cost section shows, per channel, merged PRs per hands-on hour and
+tokens per merged PR:
+
+- **Hands-on hours** come from the timestamps of interactive Claude Code sessions: user and
+  assistant entries that are not subagents and not driven through the SDK. Timestamps from all
+  sessions are pooled, so two sessions open at once count once, and joined into one session while
+  the gap stays under 30 minutes. Sessions in Archon worktree paths are machine time and add no
+  hours. Hours are not split by channel, so each channel's PRs are set against all hands-on hours.
+- **Tokens** come only from Archon run metadata (input plus output), so only the archon channel
+  has them. Every Archon run in range counts, cancelled and failed ones included, so tokens per
+  merged archon PR carry the waste.
+- **Wasted-run rate**: cancelled plus failed Archon runs over the runs that ended.
+- **Dollar figures** are Archon's own per-run cost and are always labelled "API-equivalent": what
+  the API would have charged, not what was paid.
 
 ## Settings
 
