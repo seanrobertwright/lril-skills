@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 
 import { CHANNELS } from './analyze.mjs';
+import { ARCHON_COST_KEYS } from './effort.mjs';
 import { RATE_FIELDS } from './quality.mjs';
 
 export const TABLE_LIMIT = 100;
@@ -160,7 +161,7 @@ function effortProblems(effort) {
   const a = effort.archon;
   if (!a || typeof a !== 'object' || typeof a.available !== 'boolean') problems.push('effort.archon: needs available');
   else
-    for (const key of ['runs', 'wastedRuns', 'wastedRate', 'tokens', 'wastedTokens', 'costUsd', 'costPerPrUsd']) {
+    for (const key of ARCHON_COST_KEYS) {
       if (!isCountOrNull(a[key])) problems.push(`effort.archon.${key}: must be null or a non-negative number`);
     }
   return problems;

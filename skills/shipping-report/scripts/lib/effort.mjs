@@ -70,6 +70,9 @@ const WASTED = new Set(['cancelled', 'failed']);
 const ratio = (n, d) => (d ? n / d : null);
 const runTokens = (run) => (run.tokens ? run.tokens.input + run.tokens.output : 0);
 
+/** The figures in `effort.archon` besides `available`; each is null when Archon could not be read. */
+export const ARCHON_COST_KEYS = ['runs', 'wastedRuns', 'wastedRate', 'tokens', 'wastedTokens', 'costUsd', 'costPerPrUsd'];
+
 /** Archon's run count, wasted-run rate, tokens and API-equivalent cost. */
 function archonCost(runs, archonPrs) {
   const ended = runs.filter((run) => ENDED.has(run.status));
@@ -87,16 +90,7 @@ function archonCost(runs, archonPrs) {
   };
 }
 
-const UNREAD = {
-  available: false,
-  runs: null,
-  wastedRuns: null,
-  wastedRate: null,
-  tokens: null,
-  wastedTokens: null,
-  costUsd: null,
-  costPerPrUsd: null,
-};
+const UNREAD = { available: false, ...Object.fromEntries(ARCHON_COST_KEYS.map((key) => [key, null])) };
 
 /**
  * The effort section of the report model:
