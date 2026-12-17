@@ -40,6 +40,43 @@ export function formatHours(hours) {
   return `${(hours / 24).toFixed(1)} d`;
 }
 
+/** A share as a whole percentage, or a dash when there was nothing to rate. */
+export function formatPercent(rate) {
+  if (rate === null || rate === undefined) return '—';
+  return `${Math.round(rate * 100)}%`;
+}
+
+/** A per-PR average to one decimal place, or a dash when there was nothing to average. */
+export function formatPerPr(value) {
+  if (value === null || value === undefined) return '—';
+  return value.toFixed(1);
+}
+
+const RATE_KEYS = ['revertRate', 'followUpRate', 'reviewRoundsPerPr', 'failedChecksPerPr'];
+
+function rateProblems(row, where) {
+  const problems = [];
+  if (!Number.isInteger(row?.merged) || row.merged < 0) problems.push(`${where}: needs a non-negative integer merged`);
+  for (const key of RATE_KEYS) {
+    const v = row?.[key];
+    if (v !== null && !(typeof v === 'number' && Number.isFinite(v) && v >= 0)) problems.push(`${where}.${key}: must be null or a non-negative number`);
+  }
+  return problems;
+}
+
+function qualityProblems(quality) {
+  if (quality === undefined) return [];
+  if (!quality || typeof quality !== 'object') return ['quality: must be an object'];
+  const problems = [];
+  if (!Number.isInteger(quality.followUpDays)) problems.push('quality.followUpDays: must be an integer');
+  problems.push(...rateProblems(quality.totals, 'quality.totals'));
+  if (!Array.isArray(quality.weeks)) problems.push('quality.weeks: must be a list');
+  else quality.weeks.forEach((w, i) => problems.push(...rateProblems(w, `quality.weeks[${i}]`)));
+  if (!Array.isArray(quality.channels)) problems.push('quality.channels: must be a list');
+  else quality.channels.forEach((c, i) => problems.push(...rateProblems(c, `quality.channels[${i}]`)));
+  return problems;
+}
+
 /** Throw if the model is not the shape the renderer expects. */
 export function validateModel(model) {
   const problems = [];
@@ -56,6 +93,7 @@ export function validateModel(model) {
       }
     });
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
+  problems.push(...qualityProblems(model.quality));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
   return model;
 }
@@ -143,6 +181,39 @@ function prRow(pr) {
   return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${title}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td></tr>`;
 }
 
+function rateCells(r) {
+  return [
+    esc(r.merged),
+    esc(formatPercent(r.revertRate)),
+    esc(formatPercent(r.followUpRate)),
+    esc(formatPerPr(r.reviewRoundsPerPr)),
+    esc(formatPerPr(r.failedChecksPerPr)),
+  ]
+    .map((v) => `<td class="n">${v}</td>`)
+    .join('');
+}
+
+const RATE_HEADERS =
+  '<th scope="col">Merged</th><th scope="col">Reverted</th><th scope="col">Followed up</th><th scope="col">Review rounds per PR</th><th scope="col">Failed CI runs per PR</th>';
+
+/** The quality section: rates per channel and per week. Empty when the model has no quality. */
+function qualitySection(quality) {
+  if (!quality) return '';
+  const channelRows = quality.channels.map((c) => `<tr><td>${esc(c.channel)}</td>${rateCells(c)}</tr>`).join('');
+  const weekRows = [...quality.weeks]
+    .reverse()
+    .map((w) => `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td>${rateCells(w)}</tr>`)
+    .join('');
+  return `<h2>Quality</h2>
+<p class="note">Reverted: a later revert PR or commit names the PR or its merge commit. Followed up: a fix: PR within ${esc(quality.followUpDays)} days, in the same repo, touches the same files or names an issue the PR closes, so the latest ${esc(quality.followUpDays)} days are not final yet. Review rounds and failed CI check runs count only those before the merge, over the ${esc(quality.totals.detailed)} of ${esc(quality.totals.merged)} PRs whose detail was fetched.</p>
+<h3>By channel</h3>
+<table><thead><tr><th scope="col">Channel</th>${RATE_HEADERS}</tr></thead><tbody>${channelRows}</tbody></table>
+<details>
+<summary>Quality by week</summary>
+<table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th>${RATE_HEADERS}</tr></thead><tbody>${weekRows}</tbody></table>
+</details>`;
+}
+
 export function renderHtml(model) {
   validateModel(model);
   const { range, totals, weeks, prs } = model;
@@ -202,6 +273,7 @@ ${timeChart}
 <summary>Weekly numbers</summary>
 <table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th><th scope="col">Median PR time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
+${qualitySection(model.quality)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
 <table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">PR time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
@@ -224,6 +296,12 @@ export function renderMarkdown(model, htmlPath) {
     `- Median PR time, opened to merged: **${formatHours(totals.medianPrTimeHours)}**`,
   ];
   const dropped = Object.entries(totals.dropped ?? {}).filter(([, n]) => n > 0);
+  if (model.quality) {
+    const q = model.quality.totals;
+    lines.push(
+      `- Quality: ${formatPercent(q.revertRate)} reverted, ${formatPercent(q.followUpRate)} followed up by a fix within ${model.quality.followUpDays} days, ${formatPerPr(q.reviewRoundsPerPr)} review rounds and ${formatPerPr(q.failedChecksPerPr)} failed CI runs per PR`,
+    );
+  }
   if (dropped.length) lines.push(`- Left out: ${dropped.map(([why, n]) => `${n} ${why}`).join(', ')}`);
   const recent = weeks.slice(-8).reverse();
   if (recent.length) {
