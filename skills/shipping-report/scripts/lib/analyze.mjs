@@ -64,12 +64,21 @@ export function isImplementRun(run) {
   return IMPLEMENT_RE.test(run.workflow ?? '');
 }
 
-/** A completed implement run, the only kind of run that can be matched to a PR. */
-function isMatchableRun(run) {
-  return run.status === 'completed' && isImplementRun(run) && run.repo && Number.isInteger(run.ticket);
+/** A completed implement run with a repo: the runs the match rate counts. */
+function isCompletedImplementRun(run) {
+  return run.status === 'completed' && isImplementRun(run) && Boolean(run.repo);
 }
 
-const key = (repo, ref) => `${String(repo).toLowerCase()}\n${ref}`;
+/** A completed implement run that names a ticket, the only kind of run that can match a PR. */
+function isMatchableRun(run) {
+  return isCompletedImplementRun(run) && Number.isInteger(run.ticket);
+}
+
+/** A repo name compared case-insensitively, as GitHub does. */
+const repoKey = (repo) => String(repo).toLowerCase();
+
+/** A lookup key for a ref (branch or ticket) within a repo. */
+const repoRefKey = (repo, ref) => `${repoKey(repo)}\n${ref}`;
 
 /** `repo + branch` keys for every branch a transcript in an Archon worktree was on. */
 function archonTranscriptBranches(transcripts) {
@@ -77,7 +86,7 @@ function archonTranscriptBranches(transcripts) {
   for (const t of transcripts) {
     const repo = archonWorktreeRepo(t.cwd);
     if (!repo) continue;
-    for (const branch of t.branches ?? []) keys.add(key(repo, branch));
+    for (const branch of t.branches ?? []) keys.add(repoRefKey(repo, branch));
   }
   return keys;
 }
@@ -89,7 +98,7 @@ function runsByTicket(archonRuns) {
     if (!isMatchableRun(run)) continue;
     const startedMs = parseTimestamp(run.startedAt);
     if (startedMs === null) continue;
-    const k = key(run.repo, run.ticket);
+    const k = repoRefKey(run.repo, run.ticket);
     if (!index.has(k)) index.set(k, []);
     index.get(k).push({ id: run.id, startedMs });
   }
@@ -98,9 +107,9 @@ function runsByTicket(archonRuns) {
 
 /** The issue numbers a PR is for: issues in its own repo it closes, and a `feat/issue-N` head. */
 function prTickets(pr) {
-  const repo = pr.repo.toLowerCase();
+  const repo = repoKey(pr.repo);
   const tickets = new Set(
-    (pr.closingIssues ?? []).filter((i) => String(i.repo).toLowerCase() === repo).map((i) => i.number),
+    (pr.closingIssues ?? []).filter((i) => repoKey(i.repo) === repo).map((i) => i.number),
   );
   const branch = ISSUE_BRANCH_RE.exec(pr.headRef ?? '');
   if (branch) tickets.add(Number(branch[1]));
@@ -111,7 +120,7 @@ function prTickets(pr) {
 function matchingRuns(pr, mergedMs, runIndex) {
   const ids = [];
   for (const ticket of prTickets(pr)) {
-    for (const run of runIndex.get(key(pr.repo, ticket)) ?? []) {
+    for (const run of runIndex.get(repoRefKey(pr.repo, ticket)) ?? []) {
       if (run.startedMs <= mergedMs) ids.push(run.id);
     }
   }
@@ -126,13 +135,13 @@ function matchingRuns(pr, mergedMs, runIndex) {
 function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
   const repos = new Map();
   for (const run of archonRuns) {
-    if (run.status !== 'completed' || !isImplementRun(run) || !run.repo) continue;
-    if (config.exclude.includes(run.repo.toLowerCase())) continue;
+    if (!isCompletedImplementRun(run)) continue;
+    const k = repoKey(run.repo);
+    if (config.exclude.includes(k)) continue;
     const startedMs = parseTimestamp(run.startedAt);
     if (startedMs === null) continue;
     const startedDate = dateInZone(startedMs, config.timeZone);
     if (startedDate < config.baseline || startedDate > todayDate) continue;
-    const k = run.repo.toLowerCase();
     if (!repos.has(k)) repos.set(k, { repo: run.repo, completedRuns: 0, matchedRuns: 0 });
     const row = repos.get(k);
     row.completedRuns += 1;
@@ -156,7 +165,7 @@ function archonMatchRate(archonRuns, matchedIds, config, todayDate) {
  */
 function inferChannel(pr, matchedRuns, { transcriptBranches }) {
   if (matchedRuns.length) return { channel: 'archon', inferredFrom: 'archon run' };
-  if (pr.headRef && transcriptBranches.has(key(pr.repo, pr.headRef))) {
+  if (pr.headRef && transcriptBranches.has(repoRefKey(pr.repo, pr.headRef))) {
     return { channel: 'archon', inferredFrom: 'archon transcript' };
   }
   if (hasCloudSession(pr)) return { channel: 'cloud', inferredFrom: 'cloud trailer' };
