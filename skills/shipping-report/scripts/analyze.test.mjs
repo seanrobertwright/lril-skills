@@ -184,17 +184,17 @@ describe('analyze', () => {
         ],
       });
       assert.deepEqual(
-        model.weeks.map(({ week, merged, issueClosing, noIssue, issueClosingShare, medianLeadTimeHours }) => ({
+        model.weeks.map(({ week, merged, issueClosingPrs, noIssuePrs, issueClosingShare, medianLeadTimeHours }) => ({
           week,
           merged,
-          issueClosing,
-          noIssue,
+          issueClosingPrs,
+          noIssuePrs,
           issueClosingShare,
           medianLeadTimeHours,
         })),
         [
-          { week: '2026-W10', merged: 4, issueClosing: 2, noIssue: 2, issueClosingShare: 0.5, medianLeadTimeHours: 27 },
-          { week: '2026-W11', merged: 0, issueClosing: 0, noIssue: 0, issueClosingShare: null, medianLeadTimeHours: null },
+          { week: '2026-W10', merged: 4, issueClosingPrs: 2, noIssuePrs: 2, issueClosingShare: 0.5, medianLeadTimeHours: 27 },
+          { week: '2026-W11', merged: 0, issueClosingPrs: 0, noIssuePrs: 0, issueClosingShare: null, medianLeadTimeHours: null },
         ],
       );
     });

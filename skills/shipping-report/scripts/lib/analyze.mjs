@@ -8,8 +8,8 @@
  *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
  *               reopenedPrs, weeks, dropped: { 'excluded repo', 'fork sync', 'bad timestamp',
  *               'outside range' } },
- *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosing, noIssue, issueClosingShare,
- *                medianLeadTimeHours }],                      // every ISO week in range, oldest first
+ *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosingPrs, noIssuePrs,
+ *                issueClosingShare, medianLeadTimeHours }],                      // every ISO week in range, oldest first
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
  *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours }],
  *                                                             // newest first
@@ -24,6 +24,16 @@
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
+
+/** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
+function linkageSummary(prs) {
+  const issueClosingPrs = prs.filter((pr) => !pr.noIssue).length;
+  return {
+    issueClosingPrs,
+    noIssuePrs: prs.length - issueClosingPrs,
+    medianLeadTimeHours: median(prs.map((pr) => pr.leadTimeHours).filter((h) => h !== null)),
+  };
+}
 
 export function median(values) {
   if (values.length === 0) return null;
@@ -109,17 +119,17 @@ export function analyze({ prs, config, todayDate }) {
     from > todayDate
       ? []
       : weekRange(isoWeekOfDate(from), isoWeekOfDate(todayDate)).map((week) => {
-          const merged = byWeek.get(week) ?? [];
-          const issueClosing = merged.filter((pr) => !pr.noIssue).length;
+          const weekPrs = byWeek.get(week) ?? [];
+          const linkage = linkageSummary(weekPrs);
           return {
             week,
             start: weekStart(week),
-            merged: merged.length,
-            medianPrTimeHours: median(merged.map((pr) => pr.prTimeHours)),
-            issueClosing,
-            noIssue: merged.length - issueClosing,
-            issueClosingShare: merged.length ? issueClosing / merged.length : null,
-            medianLeadTimeHours: median(merged.map((pr) => pr.leadTimeHours).filter((h) => h !== null)),
+            merged: weekPrs.length,
+            medianPrTimeHours: median(weekPrs.map((pr) => pr.prTimeHours)),
+            issueClosingPrs: linkage.issueClosingPrs,
+            noIssuePrs: linkage.noIssuePrs,
+            issueClosingShare: weekPrs.length ? linkage.issueClosingPrs / weekPrs.length : null,
+            medianLeadTimeHours: linkage.medianLeadTimeHours,
           };
         });
 
@@ -128,10 +138,8 @@ export function analyze({ prs, config, todayDate }) {
     totals: {
       mergedPrs: counted.length,
       medianPrTimeHours: median(counted.map((pr) => pr.prTimeHours)),
-      issueClosingPrs: counted.filter((pr) => !pr.noIssue).length,
-      noIssuePrs: counted.filter((pr) => pr.noIssue).length,
+      ...linkageSummary(counted),
       reopenedPrs: counted.filter((pr) => pr.reopened).length,
-      medianLeadTimeHours: median(counted.map((pr) => pr.leadTimeHours).filter((h) => h !== null)),
       weeks: weeks.length,
       dropped,
     },

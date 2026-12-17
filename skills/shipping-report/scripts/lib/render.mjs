@@ -194,14 +194,14 @@ export function renderHtml(model) {
     pick: (w) => (w.issueClosingShare === null || w.issueClosingShare === undefined ? null : w.issueClosingShare * 100),
     label: 'Share of merged PRs per week that close an issue',
     describe: (w) =>
-      `Week of ${w.start} (${w.week}): ${w.issueClosing} of ${w.merged} close an issue (${formatShare(w.issueClosingShare)}), ${w.noIssue} no issue`,
+      `Week of ${w.start} (${w.week}): ${w.issueClosingPrs} of ${w.merged} close an issue (${formatShare(w.issueClosingShare)}), ${w.noIssuePrs} no issue`,
     format: (v) => `${Math.round(v)}%`,
   });
   const weekRows = [...weeks]
     .reverse()
     .map(
       (w) =>
-        `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td><td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssue)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
+        `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td><td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
     )
     .join('');
   const shown = prs.slice(0, TABLE_LIMIT);
