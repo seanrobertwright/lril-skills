@@ -70,6 +70,9 @@ export function median(values) {
  */
 export { CHANNELS };
 
+/** How a PR's channel was decided: from its `Shipped-Via` stamps, or inferred from past evidence. */
+export const Confidence = Object.freeze({ STAMPED: 'stamped', INFERRED: 'inferred' });
+
 /** Per channel, the sum of `value(pr)` over the PRs in it; every channel present, zero included. */
 function channelSums(prs, value) {
   const counts = Object.fromEntries(CHANNELS.map((c) => [c, 0]));
@@ -83,7 +86,7 @@ function channelCounts(prs) {
 
 /** Per channel, how many of its PRs carry a `Shipped-Via` stamp; the rest are inferred. */
 function stampedCounts(prs) {
-  return channelSums(prs, (pr) => (pr.confidence === 'stamped' ? 1 : 0));
+  return channelSums(prs, (pr) => (pr.confidence === Confidence.STAMPED ? 1 : 0));
 }
 
 const CLOUD_SESSION_RE = /^(?:https?:\/\/)?claude\.ai\/code\//i;
@@ -223,28 +226,39 @@ function topChannel(values) {
  * Also gives `launchedFrom` and `humanTouchUps` (see the model notes at the top).
  */
 function stampedChannel(pr) {
-  const commits = pr.commits ?? [];
-  const channel = topChannel(commits.flatMap((c) => trailerValues(c, 'shipped-via')));
+  const stamps = (pr.commits ?? []).map((c) => ({
+    via: trailerValues(c, 'shipped-via'),
+    launchedFrom: trailerValues(c, 'shipped-launched-from'),
+  }));
+  const channel = topChannel(stamps.flatMap((s) => s.via));
   if (!channel) return null;
   const humanTouchUps = AGENT_CHANNELS.has(channel)
-    ? commits.filter((c) => HUMAN_CHANNELS.has(topChannel(trailerValues(c, 'shipped-via')))).length
+    ? stamps.filter((s) => HUMAN_CHANNELS.has(topChannel(s.via))).length
     : 0;
   const launchedFrom =
-    commits
-      .filter((c) => trailerValues(c, 'shipped-via').includes(channel))
-      .flatMap((c) => trailerValues(c, 'shipped-launched-from'))
+    stamps
+      .filter((s) => s.via.includes(channel))
+      .flatMap((s) => s.launchedFrom)
       .find((v) => v !== '') ?? null;
-  return { channel, inferredFrom: 'Shipped-Via trailer', confidence: 'stamped', launchedFrom, humanTouchUps };
+  return { channel, inferredFrom: 'Shipped-Via trailer', confidence: Confidence.STAMPED, launchedFrom, humanTouchUps };
 }
 
 /**
- * The channel an unstamped PR is inferred to come from, by the first rule that applies:
+ * The channel an unstamped PR is inferred to come from, in the same shape stampedChannel gives,
+ * with `confidence: 'inferred'`, no `launchedFrom` and no touch-ups.
+ */
+function inferChannel(pr, matchedRuns, evidence) {
+  return { ...inferredSource(pr, matchedRuns, evidence), confidence: Confidence.INFERRED, launchedFrom: null, humanTouchUps: 0 };
+}
+
+/**
+ * An unstamped PR's channel and what it was inferred from, by the first rule that applies:
  *   1. an Archon run in the PR's repo matched its ticket   -> archon
  *   2. an Archon-worktree transcript was on the PR's head  -> archon
  *   3. a `Claude-Session: claude.ai/code/...` trailer      -> cloud
  *   4. otherwise                                           -> local (terminal or Quay)
  */
-function inferChannel(pr, matchedRuns, { transcriptBranches }) {
+function inferredSource(pr, matchedRuns, { transcriptBranches }) {
   if (matchedRuns.length) return { channel: 'archon', inferredFrom: 'archon run' };
   if (pr.headRef && transcriptBranches.has(repoRefKey(pr.repo, pr.headRef))) {
     return { channel: 'archon', inferredFrom: 'archon transcript' };
@@ -321,7 +335,7 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       channel: channelOf(pr),
       quality: pr.quality ?? null,
       ...linkage(pr.closingIssues, merged),
-      ...(stampedChannel(pr) ?? { ...inferChannel(pr, matchedRuns, evidence), confidence: 'inferred', launchedFrom: null, humanTouchUps: 0 }),
+      ...(stampedChannel(pr) ?? inferChannel(pr, matchedRuns, evidence)),
     });
   }
 
@@ -333,6 +347,8 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
     counted,
     commits.filter((c) => !exclusionReason(c, config)),
   );
+
+  const stampedByChannel = stampedCounts(counted);
 
   const byWeek = new Map();
   for (const pr of counted) {
@@ -369,8 +385,8 @@ export function analyze({ prs, commits = [], config, todayDate, archonRuns = [],
       ...linkageSummary(counted),
       reopenedPrs: counted.filter((pr) => pr.reopened).length,
       byChannel: channelCounts(counted),
-      stampedByChannel: stampedCounts(counted),
-      stampedPrs: counted.filter((pr) => pr.confidence === 'stamped').length,
+      stampedByChannel,
+      stampedPrs: Object.values(stampedByChannel).reduce((sum, n) => sum + n, 0),
       humanTouchUps: channelSums(counted, (pr) => pr.humanTouchUps),
       weeks: weeks.length,
       dropped,

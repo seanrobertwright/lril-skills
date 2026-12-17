@@ -9,7 +9,7 @@
 
 import crypto from 'node:crypto';
 
-import { CHANNELS } from './analyze.mjs';
+import { CHANNELS, Confidence } from './analyze.mjs';
 import { RATE_FIELDS } from './quality.mjs';
 
 export const TABLE_LIMIT = 100;
@@ -347,7 +347,7 @@ function issuesCell(pr) {
 
 /** How a PR's channel was decided: the trailer that stamped it, or what it was inferred from. */
 function channelNote(pr) {
-  if (pr.confidence !== 'stamped') return `${pr.confidence} from ${pr.inferredFrom}`;
+  if (pr.confidence !== Confidence.STAMPED) return `${pr.confidence} from ${pr.inferredFrom}`;
   const parts = ['stamped by a Shipped-Via trailer'];
   if (pr.launchedFrom) parts.push(`launched from ${pr.launchedFrom}`);
   if (pr.humanTouchUps > 0) parts.push(`${pr.humanTouchUps} human touch-up${pr.humanTouchUps === 1 ? '' : 's'}`);
