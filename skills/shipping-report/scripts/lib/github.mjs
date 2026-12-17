@@ -9,13 +9,15 @@
  * when it was opened and when it was last reopened, so the analyzer can measure lead time and
  * flag a reopened issue.
  *
- * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake.
+ * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake. The
+ * collector's reader wraps it in `withBackoff`, so a rate-limited call waits and is retried.
  */
 
 import { execFileSync } from 'node:child_process';
 
-import { addDays, monthRanges, splitRange } from './dates.mjs';
+import { addDays, dateInZone, monthRanges, splitRange } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
+import { PRS_FILE } from './store.mjs';
 
 export const SEARCH_CAP = 1000;
 const PAGE_SIZE = 100;
@@ -44,13 +46,110 @@ const QUERY = `query($q: String!, $after: String) {
   }
 }`;
 
+/**
+ * Run `gh` with an argument list and return its stdout. `--include` is added so the response
+ * headers come back too; `withBackoff` reads the rate-limit headers from them. When gh fails,
+ * the thrown error keeps gh's stdout (status line, headers, body) and stderr.
+ */
 export function ghRunner(args) {
   try {
-    return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync('gh', [...args, '--include'], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
   } catch (err) {
     const detail = String(err.stderr ?? '').trim() || err.message;
-    throw new Error(`gh ${args[0]} ${args[1]} failed: ${detail.split('\n')[0]}`);
+    const failure = new Error(`gh ${args[0]} ${args[1]} failed: ${detail.split('\n')[0]}`);
+    failure.stdout = String(err.stdout ?? '');
+    failure.stderr = String(err.stderr ?? '');
+    throw failure;
   }
+}
+
+/**
+ * Split `gh api --include` output into `{ status, headers, body }`, header names lower-cased.
+ * Output with no status line is taken as a bare body.
+ */
+function parseResponse(text) {
+  if (!text.startsWith('HTTP/')) return { status: null, headers: {}, body: text };
+  const split = /\r?\n\r?\n/.exec(text);
+  const head = split ? text.slice(0, split.index) : text;
+  const body = split ? text.slice(split.index + split[0].length) : '';
+  const [statusLine, ...lines] = head.split(/\r?\n/);
+  const headers = {};
+  for (const line of lines) {
+    const colon = line.indexOf(':');
+    if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+  }
+  const status = Number.parseInt(statusLine.split(' ')[1], 10);
+  return { status: Number.isInteger(status) ? status : null, headers, body };
+}
+
+function graphqlRateLimited(body) {
+  try {
+    return JSON.parse(body).errors?.some((e) => e.type === 'RATE_LIMITED') === true;
+  } catch {
+    return false;
+  }
+}
+
+const MAX_RATE_LIMIT_RETRIES = 10;
+const SECONDARY_WAIT_MS = 60_000;
+
+/**
+ * How long to wait before retrying a rate-limited response, or null when it was not rate
+ * limited. `retry-after` wins; otherwise an exhausted primary limit waits until
+ * `x-ratelimit-reset` plus a second; a limit with neither header waits a minute per attempt.
+ */
+function rateLimitWait({ status, headers, body }, stderr, nowMs, attempt) {
+  const limited =
+    status === 429 ||
+    (status === 403 && (headers['retry-after'] !== undefined || headers['x-ratelimit-remaining'] === '0' || /rate limit/i.test(body))) ||
+    (status === 200 && graphqlRateLimited(body)) ||
+    (status === null && /rate limit/i.test(stderr));
+  if (!limited) return null;
+  const retryAfter = Number.parseInt(headers['retry-after'] ?? '', 10);
+  if (Number.isInteger(retryAfter) && retryAfter >= 0) return Math.max(retryAfter * 1000, 1000);
+  const reset = Number.parseInt(headers['x-ratelimit-reset'] ?? '', 10);
+  if (headers['x-ratelimit-remaining'] === '0' && Number.isInteger(reset)) return Math.max(reset * 1000 - nowMs + 1000, 1000);
+  return SECONDARY_WAIT_MS * attempt;
+}
+
+/** Block the thread for `ms` milliseconds; the whole collector is synchronous. */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Wrap a gh runner so a rate-limited call waits as the limit headers say and is retried, up to
+ * `MAX_RATE_LIMIT_RETRIES` times. Returns a runner that gives back the response body only.
+ */
+export function withBackoff(run, { sleep = sleepSync, clock = Date.now, log = () => {} } = {}) {
+  return (args) => {
+    for (let attempt = 1; ; attempt += 1) {
+      let response;
+      let stderr = '';
+      let failure = null;
+      try {
+        response = parseResponse(run(args));
+      } catch (err) {
+        failure = err;
+        stderr = String(err.stderr ?? '');
+        response = parseResponse(String(err.stdout ?? ''));
+      }
+      const wait = rateLimitWait(response, stderr, clock(), attempt);
+      if (wait === null) {
+        if (failure) throw failure;
+        return response.body;
+      }
+      if (attempt > MAX_RATE_LIMIT_RETRIES) {
+        throw new Error(`GitHub is still rate limiting after ${MAX_RATE_LIMIT_RETRIES} retries; run again later to resume`);
+      }
+      log(`GitHub rate limit hit; waiting ${Math.ceil(wait / 1000)} s before retrying.`);
+      sleep(wait);
+    }
+  };
 }
 
 export function currentLogin(run = ghRunner) {
@@ -116,24 +215,78 @@ function searchRange(run, login, range, queries) {
 }
 
 /**
- * Fetch merged PRs from `config.baseline` through `todayDate`, dropping excluded repos and fork
- * syncs. Returns `{ prs, dropped, queries }`.
+ * Fetch merged PRs from `from` (default: the day before `config.baseline`) through the day after
+ * `todayDate`, dropping excluded repos and fork syncs. Returns `{ prs, dropped, queries }`.
+ * `onMonth({ range, prs })` is called with each calendar month's kept PRs as soon as that month
+ * has been searched.
  *
  * GitHub's `merged:` dates are UTC, while the baseline and today are dates in the configured
  * zone, so the search runs one day wider on each side. The analyzer trims to the zone's dates.
  */
-export function fetchMergedPrs({ config, todayDate, run = ghRunner, login = currentLogin(run) }) {
+export function fetchMergedPrs({
+  config,
+  todayDate,
+  run = ghRunner,
+  login = currentLogin(run),
+  from = addDays(config.baseline, -1),
+  onMonth = () => {},
+}) {
   const queries = [];
-  const seen = new Map();
-  for (const range of monthRanges(addDays(config.baseline, -1), addDays(todayDate, 1))) {
-    for (const pr of searchRange(run, login, range, queries)) seen.set(pr.id, pr);
-  }
   const prs = [];
   const dropped = { 'excluded repo': 0, 'fork sync': 0 };
-  for (const pr of seen.values()) {
-    const reason = exclusionReason(pr, config);
-    if (reason) dropped[reason] += 1;
-    else prs.push(pr);
+  const to = addDays(todayDate, 1);
+  const seen = new Set();
+  for (const range of monthRanges(from < to ? from : to, to)) {
+    const month = new Map();
+    for (const pr of searchRange(run, login, range, queries)) {
+      if (!seen.has(pr.id)) month.set(pr.id, pr);
+    }
+    const kept = [];
+    for (const pr of month.values()) {
+      seen.add(pr.id);
+      const reason = exclusionReason(pr, config);
+      if (reason) dropped[reason] += 1;
+      else kept.push(pr);
+    }
+    prs.push(...kept);
+    onMonth({ range, prs: kept });
   }
   return { prs, dropped, queries };
+}
+
+/**
+ * The GitHub reader for the collector. Its cursor is `{ baseline, searchedThrough }`: every UTC
+ * merge date before `searchedThrough` has been searched and stored. A run searches again from
+ * that date (inclusive, since a merge can land on it after the run) and saves only PRs not
+ * already stored, so a run with no new merges re-searches the latest dates and stores nothing.
+ * A changed baseline discards the cursor and searches from the new baseline; stored PRs are
+ * still skipped.
+ *
+ * The cursor advances after each month, so an interrupted backfill resumes where it stopped.
+ * `backoff` (`{ sleep, clock, log }`) is passed to `withBackoff`. `enrich(prs, gh)` adds detail
+ * to a month's new PRs before they are saved, through the same rate-limited runner; it is called
+ * only for PRs not already stored, so a run with no new merges makes no detail calls.
+ */
+export function githubReader({ config, todayDate, nowMs, run = ghRunner, login, backoff, enrich = (prs) => prs }) {
+  const utcToday = dateInZone(nowMs, 'UTC');
+  const gh = withBackoff(run, backoff);
+  return {
+    source: 'github',
+    file: PRS_FILE,
+    read({ cursor, has, save }) {
+      const resume = cursor?.baseline === config.baseline && typeof cursor.searchedThrough === 'string';
+      fetchMergedPrs({
+        config,
+        todayDate,
+        run: gh,
+        login: login ?? currentLogin(gh),
+        ...(resume ? { from: cursor.searchedThrough } : {}),
+        onMonth({ range, prs }) {
+          const fresh = prs.filter((pr) => !has(pr.id));
+          const searchedThrough = range.to < utcToday ? range.to : utcToday;
+          save(fresh.length ? enrich(fresh, gh) : fresh, { baseline: config.baseline, searchedThrough });
+        },
+      });
+    },
+  };
 }

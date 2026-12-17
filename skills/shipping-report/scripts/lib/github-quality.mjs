@@ -16,6 +16,7 @@
 import { addDays } from './dates.mjs';
 import { exclusionReason } from './filters.mjs';
 import { ghRunner, SEARCH_CAP } from './github.mjs';
+import { REVERT_COMMITS_FILE } from './store.mjs';
 
 const FILES = 100;
 const REVIEWS = 100;
@@ -128,4 +129,25 @@ export function fetchRevertCommits({ config, todayDate, run = ghRunner, login })
     }))
     .filter((c) => !exclusionReason(c, config));
   return { commits, truncated: total > items.length };
+}
+
+/**
+ * The collector reader for revert commits: one commit search per run over the whole range (it is
+ * a single search, so it keeps no cursor). If the search fails, the reason is logged and the
+ * revert commits stored before are kept, so a failed search never fails the run.
+ */
+export function revertCommitsReader({ config, todayDate, run = ghRunner, login, log = () => {} }) {
+  return {
+    source: 'reverts',
+    file: REVERT_COMMITS_FILE,
+    read({ save }) {
+      try {
+        const found = fetchRevertCommits({ config, todayDate, run, login });
+        if (found.truncated) log(`More revert commits matched than GitHub search returns; only the first ${SEARCH_CAP} are seen.`);
+        save(found.commits);
+      } catch (err) {
+        log(`Revert commits not searched (${err.message}); using those stored before.`);
+      }
+    },
+  };
 }

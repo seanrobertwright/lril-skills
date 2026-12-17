@@ -30,32 +30,37 @@ The script:
 
 - creates `~/.productivity/config.json` with defaults on the first run and says so on stderr
 - searches GitHub for merged PRs the signed-in user authored, in any repo, one calendar month per
-  search from the baseline date to today, widened by a day at each end because GitHub's dates are
-  UTC (a month over GitHub's 1,000-result cap is split further)
+  search, widened by a day at each end because GitHub's dates are UTC (a month over GitHub's
+  1,000-result cap is split further). The first run searches from the baseline date; later runs
+  search only from the date the last run reached, kept in `~/.productivity/cursors.json`
 - reads the issues each PR closes (GitHub's closing-issue links, up to 25 per PR), with when each
   issue was opened and last reopened
 - drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
   upstream merged into it)
-- reads the quality detail of each PR that has none stored yet (one GitHub call per PR): body,
-  merge commit, files, commit messages, reviews and failed CI check runs. A PR whose detail cannot
-  be read is named on stderr and reported without it
+- reads the quality detail of each new PR (one GitHub call per PR): body, merge commit, files,
+  commit messages, reviews and failed CI check runs. A PR whose detail cannot be read is named on
+  stderr and reported without it
 - searches GitHub's commit search once for the user's revert commits ("This reverts commit") in
   the same date range, so a revert pushed straight to a default branch is seen. If that search
   fails, the reason goes to stderr and the revert commits stored before are used
-- stores the PRs in `~/.productivity/prs.jsonl` and the revert commits in
-  `~/.productivity/revert-commits.jsonl`
+- stores the PRs in `~/.productivity/prs.jsonl` after each month and the revert commits in
+  `~/.productivity/revert-commits.jsonl`, writing to a temporary file and renaming it, so a run
+  that is interrupted keeps what it fetched and never leaves a broken file
+- waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
+  so on stderr
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
-The search takes under a minute. The first run also reads every PR's quality detail, one call per
-PR, so it takes longer; later runs read only new PRs. Add `--offline` to report from the stored PRs
-without searching GitHub.
+The first run is the slow one: it searches every month since the baseline, reads every PR's
+quality detail (one call per PR), and may sit out a rate limit. Later runs fetch only what is new.
+If a run stops partway, run it again; it resumes where it stopped. Add `--offline` to report from
+the stored PRs without searching GitHub.
 
 | Exit code | Meaning | What you do |
 |---|---|---|
 | 0 | Done | Go to step 3. |
 | 2 | Bad config or bad argument | Show the user stderr as it is. It names each key and its problem. Offer to fix `config.json`, then run again. |
-| 1 | Anything else (`gh` failed, rate limit, network) | Show the error in one sentence and stop. |
+| 1 | Anything else (`gh` failed, still rate limited after ten retries, network) | Show the error in one sentence and stop. Running again later resumes from where it stopped. |
 
 ## 3. Report back
 

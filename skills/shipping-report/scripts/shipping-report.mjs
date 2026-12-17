@@ -8,8 +8,9 @@
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
  *
  * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
- * revert-commits.jsonl, and one
- * dashboard per run in reports/. The chat summary goes to stdout; progress goes to stderr.
+ * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
+ * what is new), and one dashboard per run in reports/. The chat summary goes to stdout; progress
+ * goes to stderr.
  * Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
@@ -20,10 +21,11 @@ import { pathToFileURL } from 'node:url';
 import { analyze } from './lib/analyze.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
-import { currentLogin, fetchMergedPrs, ghRunner, SEARCH_CAP } from './lib/github.mjs';
-import { addQuality, fetchRevertCommits } from './lib/github-quality.mjs';
+import { collect } from './lib/collect.mjs';
+import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.mjs';
+import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
-import { readPrs, readRevertCommits, savePrs, saveRevertCommits } from './lib/store.mjs';
+import { readPrs, readRevertCommits } from './lib/store.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline]';
 
@@ -45,19 +47,26 @@ export function main(argv, { env = process.env, run = ghRunner, nowMs = Date.now
   const todayDate = today(config.timeZone, nowMs);
 
   if (!opts.offline) {
-    log(`Searching GitHub for merged PRs from ${config.baseline} to ${todayDate}, one month at a time...`);
-    const login = currentLogin(run);
-    const fetched = fetchMergedPrs({ config, todayDate, run, login });
-    log(`Found ${fetched.prs.length} PRs across ${fetched.queries.length} date ranges.`);
-    const prs = addQuality({ prs: fetched.prs, stored: readPrs(dir), log, run });
-    savePrs(dir, prs);
-    try {
-      const reverts = fetchRevertCommits({ config, todayDate, run, login });
-      if (reverts.truncated) log(`More revert commits matched than GitHub search returns; only the first ${SEARCH_CAP} are seen.`);
-      saveRevertCommits(dir, reverts.commits);
-    } catch (err) {
-      log(`Revert commits not searched (${err.message}); using those stored before.`);
-    }
+    log(`Searching GitHub for PRs merged since the last run (baseline ${config.baseline}), one month at a time...`);
+    const gh = withBackoff(run, { log });
+    const login = currentLogin(gh);
+    const { github, reverts } = collect({
+      dir,
+      readers: [
+        githubReader({
+          config,
+          todayDate,
+          nowMs,
+          run,
+          login,
+          backoff: { log },
+          // Quality detail for each new PR, read before its month is saved.
+          enrich: (prs, readerGh) => addQuality({ prs, stored: [], run: readerGh, log }),
+        }),
+        revertCommitsReader({ config, todayDate, run: gh, login, log }),
+      ],
+    });
+    log(`Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored.`);
   }
 
   const model = analyze({ prs: readPrs(dir), commits: readRevertCommits(dir), config, todayDate });
