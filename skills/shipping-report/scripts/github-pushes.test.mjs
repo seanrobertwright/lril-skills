@@ -32,10 +32,27 @@ function commit(oid, committedDate, prs = []) {
 }
 
 /** The shapes `gh api graphql` returns for the owned-repo list and a default branch's history. */
-function fakeGh(calls, { repos, history, failRepos = false }) {
+function fakeGh(calls, { repos, history, failRepos = false, morePrs = {} }) {
   return (args) => {
     calls.push(args);
     const query = args.find((a) => a.startsWith('query='));
+    if (query.includes('object(oid:')) {
+      // The later pages of one commit's associated PRs: one page per call, in order.
+      const oid = args.find((a) => a.startsWith('oid=')).slice('oid='.length);
+      const after = args.find((a) => a.startsWith('after='))?.slice('after='.length);
+      const pages = morePrs[oid];
+      const i = Number(after.split('-')[1]) + 1; // cursor p-N is followed by page N + 1
+      const hasNextPage = i + 1 < pages.length;
+      return JSON.stringify({
+        data: {
+          repository: {
+            object: {
+              associatedPullRequests: { pageInfo: { hasNextPage, endCursor: hasNextPage ? `p-${i}` : null }, nodes: pages[i] },
+            },
+          },
+        },
+      });
+    }
     if (query.includes('repositories(')) {
       if (failRepos) throw new Error('gh api graphql failed: HTTP 502');
       return JSON.stringify({
@@ -61,6 +78,12 @@ const repos = [
   { nameWithOwner: 'me/empty', pushedAt: '2026-03-10T00:00:00Z', defaultBranchRef: null },
   { nameWithOwner: 'me/old', pushedAt: '2025-06-01T00:00:00Z', defaultBranchRef: { name: 'main' } },
 ];
+
+/** A commit whose first page of associated PRs is full of unmerged ones, with more pages after. */
+function busyCommit(oid, committedDate) {
+  const unmerged = [1, 2, 3, 4, 5].map((number) => ({ number, merged: false }));
+  return { ...commit(oid, committedDate, unmerged), associatedPullRequests: { pageInfo: { hasNextPage: true, endCursor: 'p-0' }, nodes: unmerged } };
+}
 
 describe('pushesReader', () => {
   it('stores commits on default branches of owned repos that no merged PR carries', () =>
@@ -121,5 +144,20 @@ describe('pushesReader', () => {
       collect({ dir, readers: [pushesReader({ config, nowMs, run, log: (m) => logs.push(m) })] });
       assert.match(logs.join('\n'), /Direct pushes not read \(gh api graphql failed: HTTP 502\)/);
       assert.equal(readCursors(dir).pushes, undefined);
+    }));
+
+  it('pages through a commit\'s associated PRs past the first few before calling it a direct push', () =>
+    withStore((dir) => {
+      const calls = [];
+      const history = { app: [busyCommit('mmm', '2026-03-03T10:00:00Z'), busyCommit('nnn', '2026-03-04T10:00:00Z')] };
+      const morePrs = {
+        // mmm: a merged PR on the third page, so a merged PR carries it.
+        mmm: [null, [{ number: 6, merged: false }], [{ number: 7, merged: true }]],
+        // nnn: no merged PR on any page, so it is a direct push.
+        nnn: [null, [{ number: 8, merged: false }]],
+      };
+      collect({ dir, readers: [pushesReader({ config, nowMs, run: fakeGh(calls, { repos, history, morePrs }) })] });
+      assert.deepEqual(readRecords(dir, PUSHES_FILE).map((p) => p.sha), ['nnn']);
+      assert.equal(calls.filter((a) => a.some((x) => x.startsWith('oid='))).length, 3);
     }));
 });

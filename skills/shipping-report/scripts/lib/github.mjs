@@ -181,11 +181,13 @@ export function graphql(run, query, vars = {}) {
   for (const [key, value] of Object.entries(vars)) {
     if (value !== null && value !== undefined) args.push(typeof value === 'number' ? '-F' : '-f', `${key}=${value}`);
   }
+  // ghRunner adds --include, so raw output (and a failure's stdout, which withBackoff rethrows
+  // as it is) starts with the response headers; parseResponse keeps only the body.
   let text;
   try {
-    text = run(args);
+    text = parseResponse(run(args)).body;
   } catch (err) {
-    const errors = graphqlErrorMessages(String(err.stdout ?? ''));
+    const errors = graphqlErrorMessages(parseResponse(String(err.stdout ?? '')).body);
     if (errors) throw new GraphqlError(errors);
     throw err;
   }
