@@ -1,13 +1,39 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { collect } from './lib/collect.mjs';
 import { parseTimestamp } from './lib/dates.mjs';
 import { githubReader } from './lib/github.mjs';
-import { readPrs } from './lib/store.mjs';
+import { readCursors, readPrs } from './lib/store.mjs';
+
+const COLLECT_URL = pathToFileURL(path.resolve(import.meta.dirname, 'lib/collect.mjs')).href;
+
+/**
+ * Run a collector in a child process that is killed (SIGKILL) halfway through its first store
+ * write: half the file's text is written, then the process dies before anything is renamed.
+ */
+function killedMidWrite(dir, records) {
+  const code = `
+    import fs from 'node:fs';
+    import { collect } from ${JSON.stringify(COLLECT_URL)};
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (file, text) => {
+      write(file, text.slice(0, Math.floor(text.length / 2)));
+      process.kill(process.pid, 'SIGKILL');
+    };
+    collect({
+      dir: ${JSON.stringify(dir)},
+      readers: [{ source: 'github', file: 'prs.jsonl', read: ({ save }) => save(${JSON.stringify(records)}, { baseline: '2026-01-01', searchedThrough: '2026-12-31' }) }],
+    });
+    process.stdout.write('finished');
+  `;
+  return spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+}
 
 const config = { baseline: '2026-01-01', exclude: [], timeZone: 'UTC' };
 
@@ -92,5 +118,47 @@ describe('collect with the GitHub reader', () => {
       // Only the dates since the last run are searched again.
       assert.deepEqual(gh.calls.searches, ['2026-03-10..2026-03-12']);
       assert.equal(readPrs(dir).length, 2);
+    }));
+});
+
+describe('an interrupted run', () => {
+  it('a run killed mid-write leaves the store readable, and the next run completes', () =>
+    withStore((dir) => {
+      const first = node('acme/app', 1, '2026-02-03T10:00:00Z');
+      const second = node('acme/app', 2, '2026-03-04T10:00:00Z');
+      runAt(dir, fakeGh([first]), '2026-03-01T12:00:00Z');
+      const cursorBefore = readCursors(dir);
+
+      const killed = killedMidWrite(dir, [{ id: 'acme/app#2', repo: 'acme/app', number: 2 }]);
+      assert.notEqual(killed.stdout, 'finished');
+      assert.ok(fs.readdirSync(dir).some((f) => f.endsWith('.tmp')), 'the killed run left its temporary file');
+
+      // The store still holds what the last good run wrote, and its cursor did not move.
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
+      assert.deepEqual(readCursors(dir), cursorBefore);
+
+      const gh = fakeGh([first, second]);
+      runAt(dir, gh, '2026-03-10T12:00:00Z');
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1', 'acme/app#2']);
+      assert.deepEqual(gh.calls.details, ['acme/app#2']);
+      assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+    }));
+
+  it('a run that fails partway keeps the months it finished, and the next run resumes from there', () =>
+    withStore((dir) => {
+      const nodes = [node('acme/app', 1, '2026-01-10T10:00:00Z'), node('acme/app', 2, '2026-02-10T10:00:00Z')];
+      const failing = fakeGh(nodes);
+      const run = (args) => {
+        if (args.some((a) => a === 'number=2')) throw new Error('network down');
+        return failing.run(args);
+      };
+      assert.throws(() => runAt(dir, { run }, '2026-02-20T12:00:00Z'), /network down/);
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1']);
+
+      const gh = fakeGh(nodes);
+      runAt(dir, gh, '2026-02-20T12:00:00Z');
+      assert.deepEqual(gh.calls.searches, ['2026-01-31..2026-01-31', '2026-02-01..2026-02-21']);
+      assert.deepEqual(gh.calls.details, ['acme/app#2']);
+      assert.deepEqual(readPrs(dir).map((p) => p.id), ['acme/app#1', 'acme/app#2']);
     }));
 });
