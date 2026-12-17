@@ -3,7 +3,7 @@
  * incrementally from its own cursor.
  *
  * A reader is `{ source, file, read({ cursor, has, save }) }`:
- * - `source` names its cursor in `cursors.json` (`github`, `archon`, `transcripts`);
+ * - `source` names its cursor in `cursors.json` (`github`, `reverts`, `archon`, `transcripts`);
  * - `file` is the JSONL file its records are stored in;
  * - `read` gets the cursor saved by the last run (or null), `has(id)` to tell whether a record
  *   is already stored, and `save(records, cursor)` to store a batch and advance the cursor.

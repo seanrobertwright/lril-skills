@@ -1,7 +1,8 @@
 /**
  * The JSONL store in the data folder. Each source keeps its records in its own file, one record
- * per line, keyed by `id`; merged PRs live in `prs.jsonl`, keyed `owner/repo#number`. Saving
- * merges by id, so a record fetched again replaces its old line.
+ * per line, keyed by `id`: merged PRs in `prs.jsonl`, keyed `owner/repo#number`, and revert
+ * commits in `revert-commits.jsonl`, keyed `owner/repo@sha`. Saving merges by id, so a record
+ * fetched again replaces its old line.
  *
  * `cursors.json` holds one cursor per source, recording how far that source has been read, so a
  * later run fetches only what is new.
@@ -15,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const PRS_FILE = 'prs.jsonl';
+export const REVERT_COMMITS_FILE = 'revert-commits.jsonl';
 export const CURSORS_FILE = 'cursors.json';
 
 /** Write `text` to `dir/name` through a temporary file and a rename. */
@@ -54,6 +56,20 @@ export function saveRecords(dir, name, records) {
   const all = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
   writeAtomic(dir, name, all.map((r) => JSON.stringify(r)).join('\n') + (all.length ? '\n' : ''));
   return all;
+}
+
+/** Merge `prs` into the store by id and write it back. Returns the full stored list. */
+export function savePrs(dir, prs) {
+  return saveRecords(dir, PRS_FILE, prs);
+}
+
+export function readRevertCommits(dir) {
+  return readRecords(dir, REVERT_COMMITS_FILE);
+}
+
+/** Merge revert `commits` into the store by id and write it back. Returns the full stored list. */
+export function saveRevertCommits(dir, commits) {
+  return saveRecords(dir, REVERT_COMMITS_FILE, commits);
 }
 
 export function readPrs(dir) {

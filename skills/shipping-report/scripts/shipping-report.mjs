@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * shipping-report: collect merged PRs from GitHub, store them, analyze them, and write a dashboard.
+ * shipping-report: collect merged PRs from GitHub (with the quality detail of any PR not fetched
+ * before) and the revert commits pushed straight to a branch, store them, analyze them, and write
+ * a dashboard.
  *
  *     node shipping-report.mjs             fetch from GitHub, then report
  *     node shipping-report.mjs --offline   report from the stored PRs without fetching
  *
- * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl, cursors.json
- * (how far each source has been read, so a run fetches only what is new), and one dashboard per
- * run in reports/. The chat summary goes to stdout; progress goes to stderr.
+ * Data lives in ~/.productivity/ (or $SHIPPING_REPORT_HOME): config.json, prs.jsonl,
+ * revert-commits.jsonl, cursors.json (how far each source has been read, so a run fetches only
+ * what is new), and one dashboard per run in reports/. The chat summary goes to stdout; progress
+ * goes to stderr.
  * Exit codes: 0 done, 1 failure, 2 bad config or bad arguments.
  */
 
@@ -19,9 +22,10 @@ import { analyze } from './lib/analyze.mjs';
 import { ConfigError, dataDir, loadConfig } from './lib/config.mjs';
 import { fileStamp, today } from './lib/dates.mjs';
 import { collect } from './lib/collect.mjs';
-import { githubReader } from './lib/github.mjs';
+import { currentLogin, ghRunner, githubReader, withBackoff } from './lib/github.mjs';
+import { addQuality, revertCommitsReader } from './lib/github-quality.mjs';
 import { renderHtml, renderMarkdown } from './lib/render.mjs';
-import { readPrs } from './lib/store.mjs';
+import { readPrs, readRevertCommits } from './lib/store.mjs';
 
 const USAGE = 'usage: node shipping-report.mjs [--offline]';
 
@@ -35,7 +39,7 @@ export function parseArgs(argv) {
 }
 
 /** One full run. `run` is the gh runner and `nowMs` the clock, both injectable for tests. */
-export function main(argv, { env = process.env, run, nowMs = Date.now(), log = (m) => process.stderr.write(`${m}\n`) } = {}) {
+export function main(argv, { env = process.env, run = ghRunner, nowMs = Date.now(), log = (m) => process.stderr.write(`${m}\n`) } = {}) {
   const opts = parseArgs(argv);
   const dir = dataDir(env);
   const { config, file, created } = loadConfig(dir);
@@ -44,14 +48,28 @@ export function main(argv, { env = process.env, run, nowMs = Date.now(), log = (
 
   if (!opts.offline) {
     log(`Searching GitHub for PRs merged since the last run (baseline ${config.baseline}), one month at a time...`);
-    const { github } = collect({
+    const gh = withBackoff(run, { log });
+    const login = currentLogin(gh);
+    const { github, reverts } = collect({
       dir,
-      readers: [githubReader({ config, todayDate, nowMs, backoff: { log }, ...(run ? { run } : {}) })],
+      readers: [
+        githubReader({
+          config,
+          todayDate,
+          nowMs,
+          run,
+          login,
+          backoff: { log },
+          // Quality detail for each new PR, read before its month is saved.
+          enrich: (prs, readerGh) => addQuality({ prs, stored: [], run: readerGh, log }),
+        }),
+        revertCommitsReader({ config, todayDate, run: gh, login, log }),
+      ],
     });
-    log(`Fetched ${github.saved} new PRs; ${github.stored} stored.`);
+    log(`Fetched ${github.saved} new PRs; ${github.stored} stored. ${reverts.stored} revert commits stored.`);
   }
 
-  const model = analyze({ prs: readPrs(dir), config, todayDate });
+  const model = analyze({ prs: readPrs(dir), commits: readRevertCommits(dir), config, todayDate });
   const reports = path.join(dir, 'reports');
   fs.mkdirSync(reports, { recursive: true });
   const htmlPath = path.join(reports, `shipping-report-${fileStamp(nowMs)}.html`);
