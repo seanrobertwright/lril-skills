@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, and produces a self-contained HTML dashboard of merged PRs per week and PR time (opened to merged), plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, or for their weekly shipping numbers.
 ---
 
 # Shipping Report
@@ -31,10 +31,19 @@ The script:
 - drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
   upstream merged into it)
 - stores the PRs in `~/.productivity/prs.jsonl`
+- reads Archon's run history (`archon workflow runs --all --json`) and the Claude Code sessions
+  that ran in Archon worktrees (`~/.claude/projects/`, or `$CLAUDE_CONFIG_DIR/projects/`), on
+  every run, offline included. Archon lists runs only from inside a git checkout, so run the
+  script from one. If Archon cannot be read, the report still runs and says why.
+- infers each PR's channel, by the first rule that applies: a completed Archon implement run in
+  the PR's repo whose ticket the PR closes (`Closes #N`) or names in a `feat/issue-N` branch; a
+  Claude Code session in an Archon worktree of the repo on the PR's head branch; a
+  `Claude-Session: claude.ai/code/...` commit trailer (cloud); otherwise local (terminal or
+  Quay, which past work cannot tell apart). Every channel is labelled inferred.
 - writes a dashboard to `~/.productivity/reports/shipping-report-<UTC time>.html`
 - prints the chat summary to stdout
 
-A full search from 2026-01-01 takes under a minute. Add `--offline` to report from the stored PRs
+A search reads each PR's commits too, so a year of PRs can take several minutes. Add `--offline` to report from the stored PRs
 without searching GitHub.
 
 | Exit code | Meaning | What you do |
