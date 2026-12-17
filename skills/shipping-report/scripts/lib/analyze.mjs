@@ -6,25 +6,41 @@
  * Report model:
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
- *     totals: { mergedPrs, medianPrTimeHours, byChannel, weeks, dropped: { 'excluded repo',
- *               'fork sync', 'bad timestamp', 'outside range' } },
- *     weeks:  [{ week, start, merged, medianPrTimeHours, byChannel }],  // every ISO week in range, oldest first
+ *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
+ *               reopenedPrs, byChannel, weeks, dropped: { 'excluded repo', 'fork sync',
+ *               'bad timestamp', 'outside range' } },
+ *     weeks:  [{ week, start, merged, medianPrTimeHours, issueClosingPrs, noIssuePrs,
+ *                issueClosingShare, medianLeadTimeHours, byChannel }],   // every ISO week in range, oldest first
  *     archon: { available, problem, matchRate: { repos: [{ repo, completedRuns, matchedRuns, rate }],
  *               total: { completedRuns, matchedRuns, rate } } },
  *     prs:    [{ id, repo, number, title, url, mergedAt, mergedDate, week, prTimeHours,
- *                channel, inferredFrom, confidence }],  // newest first
+ *                issues: [{ repo, number, url, reopened }], noIssue, reopened, leadTimeHours,
+ *                channel, inferredFrom, confidence }],                    // newest first
  *   }
+ *
+ * PR time is PR opened to PR merged, in hours, for every PR. Lead time is the earliest linked
+ * issue opened to PR merged, in hours, for issue-closing PRs only. A PR with no linked closing
+ * issue is still counted as shipped and carries `noIssue: true`. `issueClosingShare` is the
+ * fraction of a week's merged PRs that close an issue, or null for a week with none merged.
+ * Weeks are ISO weeks of the merge's wall-clock date in the configured time zone.
  *
  * `byChannel` counts PRs under every channel in CHANNELS, zero included. Every PR's channel is
  * inferred (see inferChannel) and carries `confidence: 'inferred'`.
- *
- * PR time is PR opened to PR merged, in hours. Weeks are ISO weeks of the merge's wall-clock date
- * in the configured time zone.
  */
 
 import { dateInZone, hoursBetween, isoWeek, isoWeekOfDate, parseTimestamp, weekRange, weekStart } from './dates.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { exclusionReason } from './filters.mjs';
+
+/** Issue-linkage aggregates for a set of counted PRs; shared by each week and the totals. */
+function linkageSummary(prs) {
+  const issueClosingPrs = prs.filter((pr) => !pr.noIssue).length;
+  return {
+    issueClosingPrs,
+    noIssuePrs: prs.length - issueClosingPrs,
+    medianLeadTimeHours: median(prs.map((pr) => pr.leadTimeHours).filter((h) => h !== null)),
+  };
+}
 
 export function median(values) {
   if (values.length === 0) return null;
@@ -172,6 +188,33 @@ function inferChannel(pr, matchedRuns, { transcriptBranches }) {
   return { channel: 'local', inferredFrom: 'no signal' };
 }
 
+/**
+ * The issues a PR closes, each marked `reopened` when it was reopened after the PR merged, and
+ * the PR's lead time: from the earliest linked issue opened to the PR
+ * merged. An issue opened after the merge, or with an unreadable timestamp, gives no lead time.
+ */
+function linkage(closingIssues, mergedMs) {
+  const linked = Array.isArray(closingIssues) ? closingIssues : [];
+  const issues = linked.map((issue) => {
+    const reopenedMs = parseTimestamp(issue.reopenedAt);
+    return {
+      repo: issue.repo,
+      number: issue.number,
+      url: issue.url,
+      reopened: reopenedMs !== null && reopenedMs > mergedMs,
+    };
+  });
+  const opened = linked
+    .map((issue) => parseTimestamp(issue.createdAt))
+    .filter((ms) => ms !== null && ms <= mergedMs);
+  return {
+    issues,
+    noIssue: issues.length === 0,
+    reopened: issues.some((issue) => issue.reopened),
+    leadTimeHours: opened.length ? hoursBetween(Math.min(...opened), mergedMs) : null,
+  };
+}
+
 export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem = null, transcripts = [] }) {
   const evidence = { transcriptBranches: archonTranscriptBranches(transcripts) };
   const runIndex = runsByTicket(archonRuns);
@@ -210,6 +253,7 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
       mergedDate,
       week: isoWeek(merged, timeZone),
       prTimeHours: hoursBetween(created, merged),
+      ...linkage(pr.closingIssues, merged),
       ...inferChannel(pr, matchedRuns, evidence),
       confidence: 'inferred',
     });
@@ -228,13 +272,18 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
     from > todayDate
       ? []
       : weekRange(isoWeekOfDate(from), isoWeekOfDate(todayDate)).map((week) => {
-          const inWeek = byWeek.get(week) ?? [];
+          const weekPrs = byWeek.get(week) ?? [];
+          const linkage = linkageSummary(weekPrs);
           return {
             week,
             start: weekStart(week),
-            merged: inWeek.length,
-            medianPrTimeHours: median(inWeek.map((pr) => pr.prTimeHours)),
-            byChannel: channelCounts(inWeek),
+            merged: weekPrs.length,
+            medianPrTimeHours: median(weekPrs.map((pr) => pr.prTimeHours)),
+            issueClosingPrs: linkage.issueClosingPrs,
+            noIssuePrs: linkage.noIssuePrs,
+            issueClosingShare: weekPrs.length ? linkage.issueClosingPrs / weekPrs.length : null,
+            medianLeadTimeHours: linkage.medianLeadTimeHours,
+            byChannel: channelCounts(weekPrs),
           };
         });
 
@@ -243,6 +292,8 @@ export function analyze({ prs, config, todayDate, archonRuns = [], archonProblem
     totals: {
       mergedPrs: counted.length,
       medianPrTimeHours: median(counted.map((pr) => pr.prTimeHours)),
+      ...linkageSummary(counted),
+      reopenedPrs: counted.filter((pr) => pr.reopened).length,
       byChannel: channelCounts(counted),
       weeks: weeks.length,
       dropped,

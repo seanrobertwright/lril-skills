@@ -64,6 +64,12 @@ export function formatHours(hours) {
   return `${(hours / 24).toFixed(1)} d`;
 }
 
+/** A 0..1 share as a whole percentage, or a dash for no value. */
+export function formatShare(share) {
+  if (share === null || share === undefined) return '—';
+  return `${Math.round(share * 100)}%`;
+}
+
 /** Throw if the model is not the shape the renderer expects. */
 export function validateModel(model) {
   const problems = [];
@@ -245,13 +251,30 @@ a { color: var(--bar); }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 16px; padding: 0; margin: 4px 0 8px; font-size: 13px; }
 .legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 ${CHANNEL_CSS}
+.tag { color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.tag.warn { color: #b35900; border-color: #b35900; }
 `;
 
+function link(url, text) {
+  const href = safeHref(url);
+  return href ? `<a href="${esc(href)}" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
+}
+
+/** The issues a PR closes, each linked and flagged when reopened, or a "no issue" label. */
+function issuesCell(pr) {
+  const issues = pr.issues ?? [];
+  if (issues.length === 0) return '<span class="tag">no issue</span>';
+  return issues
+    .map((issue) => {
+      const flag = issue.reopened ? ' <span class="tag warn">reopened</span>' : '';
+      return `${link(issue.url, `${issue.repo}#${issue.number}`)}${flag}`;
+    })
+    .join(', ');
+}
+
 function prRow(pr) {
-  const href = safeHref(pr.url);
-  const title = href ? `<a href="${esc(href)}" rel="noopener noreferrer">${esc(pr.title)}</a>` : esc(pr.title);
   const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
-  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${title}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td></tr>`;
+  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
 }
 
 export function renderHtml(model) {
@@ -280,13 +303,21 @@ export function renderHtml(model) {
   const channels = channelsPresent(model);
   const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel' });
   const channelHeads = channels.map((c) => `<th scope="col">${esc(channelLabel(c))}</th>`).join('');
+  const shareChart = barChartSvg({
+    weeks,
+    pick: (w) => (w.issueClosingShare === null || w.issueClosingShare === undefined ? null : w.issueClosingShare * 100),
+    label: 'Share of merged PRs per week that close an issue',
+    describe: (w) =>
+      `Week of ${w.start} (${w.week}): ${w.issueClosingPrs} of ${w.merged} close an issue (${formatShare(w.issueClosingShare)}), ${w.noIssuePrs} no issue`,
+    format: (v) => `${Math.round(v)}%`,
+  });
   const weekRows = [...weeks]
     .reverse()
     .map(
       (w) =>
         `<tr><td>${esc(w.week)}</td><td>${esc(w.start)}</td><td class="n">${esc(w.merged)}</td>` +
         channels.map((c) => `<td class="n">${esc(w.byChannel[c])}</td>`).join('') +
-        `<td class="n">${esc(formatHours(w.medianPrTimeHours))}</td></tr>`,
+        `<td class="n">${esc(formatHours(w.medianPrTimeHours))}</td><td class="n">${esc(formatShare(w.issueClosingShare))}</td><td class="n">${esc(w.noIssuePrs)}</td><td class="n">${esc(formatHours(w.medianLeadTimeHours))}</td></tr>`,
     )
     .join('');
   const shown = prs.slice(0, TABLE_LIMIT);
@@ -309,6 +340,10 @@ export function renderHtml(model) {
 <div class="tile"><div class="k">Merged PRs</div><div class="v">${esc(totals.mergedPrs)}</div></div>
 <div class="tile"><div class="k">Per week (average)</div><div class="v">${esc(avg)}</div></div>
 <div class="tile"><div class="k">Median PR time (opened to merged)</div><div class="v">${esc(formatHours(totals.medianPrTimeHours))}</div></div>
+<div class="tile"><div class="k">Median lead time (issue opened to merged)</div><div class="v">${esc(formatHours(totals.medianLeadTimeHours))}</div></div>
+<div class="tile"><div class="k">Issue-closing PRs</div><div class="v">${esc(totals.issueClosingPrs)}</div></div>
+<div class="tile"><div class="k">No issue</div><div class="v">${esc(totals.noIssuePrs)}</div></div>
+<div class="tile"><div class="k">Closed issue reopened</div><div class="v">${esc(totals.reopenedPrs)}</div></div>
 </div>
 <h2>Merged PRs per week</h2>
 ${mergedChart}
@@ -320,13 +355,16 @@ ${channelChart}
 ${matchRateSection(model.archon)}
 <h2>Median PR time per week</h2>
 ${timeChart}
+<h2>Issue-closing share per week</h2>
+<p class="note">Merged PRs that close a linked issue, as a share of all merged PRs that week. PRs with no linked issue still count as shipped.</p>
+${shareChart}
 <details>
 <summary>Weekly numbers</summary>
-<table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th></tr></thead><tbody>${weekRows}</tbody></table>
+<table><thead><tr><th scope="col">Week</th><th scope="col">Starts</th><th scope="col">Merged</th>${channelHeads}<th scope="col">Median PR time</th><th scope="col">Issue-closing</th><th scope="col">No issue</th><th scope="col">Median lead time</th></tr></thead><tbody>${weekRows}</tbody></table>
 </details>
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
-<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Channel</th><th scope="col">PR time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
+<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
 <p class="note">${dropped ? `Left out of every number: ${esc(dropped)}.` : 'Nothing was left out.'}</p>
 </main>
 </body>
@@ -344,6 +382,8 @@ export function renderMarkdown(model, htmlPath) {
     '',
     `- Merged PRs: **${totals.mergedPrs}** over ${weeks.length} weeks (${avg} a week on average)`,
     `- Median PR time, opened to merged: **${formatHours(totals.medianPrTimeHours)}**`,
+    `- Median lead time, issue opened to merged: **${formatHours(totals.medianLeadTimeHours)}**`,
+    `- Issue-closing PRs: **${totals.issueClosingPrs}**; no issue: **${totals.noIssuePrs}**; closed issue later reopened: **${totals.reopenedPrs}**`,
   ];
   const split = channelsPresent(model).map((c) => `${channelLabel(c)} ${totals.byChannel[c]}`);
   if (split.length) lines.push(`- By channel (inferred): ${split.join(', ')}`);
@@ -360,8 +400,16 @@ export function renderMarkdown(model, htmlPath) {
   if (dropped.length) lines.push(`- Left out: ${dropped.map(([why, n]) => `${n} ${why}`).join(', ')}`);
   const recent = weeks.slice(-8).reverse();
   if (recent.length) {
-    lines.push('', '| Week | Starts | Merged | Median PR time |', '|---|---|---:|---:|');
-    for (const w of recent) lines.push(`| ${w.week} | ${w.start} | ${w.merged} | ${formatHours(w.medianPrTimeHours)} |`);
+    lines.push(
+      '',
+      '| Week | Starts | Merged | Issue-closing | Median PR time | Median lead time |',
+      '|---|---|---:|---:|---:|---:|',
+    );
+    for (const w of recent) {
+      lines.push(
+        `| ${w.week} | ${w.start} | ${w.merged} | ${formatShare(w.issueClosingShare)} | ${formatHours(w.medianPrTimeHours)} | ${formatHours(w.medianLeadTimeHours)} |`,
+      );
+    }
   }
   if (htmlPath) lines.push('', `Dashboard: \`${htmlPath}\``);
   return lines.join('\n');

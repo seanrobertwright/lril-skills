@@ -12,12 +12,36 @@ function model(prs = [], extra = {}) {
       mergedPrs: prs.length,
       medianPrTimeHours: 5,
       byChannel: { ...none, archon: 2, local: 1 },
+      issueClosingPrs: 2,
+      noIssuePrs: 1,
+      medianLeadTimeHours: 30,
+      reopenedPrs: 1,
       weeks: 2,
       dropped: { 'excluded repo': 1, 'fork sync': 0 },
     },
     weeks: [
-      { week: '2026-W10', start: '2026-03-02', merged: 3, medianPrTimeHours: 5, byChannel: { ...none, archon: 2, local: 1 } },
-      { week: '2026-W11', start: '2026-03-09', merged: 0, medianPrTimeHours: null, byChannel: { ...none } },
+      {
+        week: '2026-W10',
+        start: '2026-03-02',
+        merged: 3,
+        medianPrTimeHours: 5,
+        issueClosingPrs: 2,
+        noIssuePrs: 1,
+        issueClosingShare: 2 / 3,
+        medianLeadTimeHours: 30,
+        byChannel: { ...none, archon: 2, local: 1 },
+      },
+      {
+        week: '2026-W11',
+        start: '2026-03-09',
+        merged: 0,
+        medianPrTimeHours: null,
+        issueClosingPrs: 0,
+        noIssuePrs: 0,
+        issueClosingShare: null,
+        medianLeadTimeHours: null,
+        byChannel: { ...none },
+      },
     ],
     archon: {
       available: true,
@@ -49,6 +73,10 @@ function prRow(extra) {
     channel: 'archon',
     inferredFrom: 'archon run',
     confidence: 'inferred',
+    issues: [],
+    noIssue: true,
+    reopened: false,
+    leadTimeHours: null,
     ...extra,
   };
 }
@@ -132,6 +160,51 @@ describe('renderHtml', () => {
     assert.ok(html.includes('Archon runs could not be read (archon &lt;failed&gt;)'));
   });
 
+  it('shows median lead time beside median PR time, and the issue-closing split', () => {
+    const html = renderHtml(model([prRow()]));
+    const tiles = html.slice(html.indexOf('<div class="tiles">'), html.indexOf('<h2>'));
+    assert.match(tiles, /Median PR time \(opened to merged\)<\/div><div class="v">5\.0 h<\/div><\/div>\n<div class="tile"><div class="k">Median lead time \(issue opened to merged\)<\/div><div class="v">30\.0 h</);
+    assert.match(tiles, /Issue-closing PRs<\/div><div class="v">2<\/div>/);
+    assert.match(tiles, /No issue<\/div><div class="v">1<\/div>/);
+    assert.match(tiles, /Closed issue reopened<\/div><div class="v">1<\/div>/);
+  });
+
+  it('charts the issue-closing share per week', () => {
+    const html = renderHtml(model());
+    assert.ok(html.includes('<h2>Issue-closing share per week</h2>'));
+    assert.ok(html.includes('aria-label="Share of merged PRs per week that close an issue"'));
+    assert.ok(html.includes('<title>Week of 2026-03-02 (2026-W10): 2 of 3 close an issue (67%), 1 no issue</title>'));
+    assert.ok(html.includes('<td class="n">67%</td><td class="n">1</td><td class="n">30.0 h</td>'));
+  });
+
+  it('labels a PR with no linked issue "no issue"', () => {
+    const html = renderHtml(model([prRow()]));
+    assert.ok(html.includes('<td><span class="tag">no issue</span></td>'));
+  });
+
+  it('links the issues a PR closes, and flags one that was reopened', () => {
+    const html = renderHtml(
+      model([
+        prRow({
+          noIssue: false,
+          reopened: true,
+          leadTimeHours: 30,
+          issues: [
+            { repo: 'acme/app', number: 4, url: 'https://github.com/acme/app/issues/4', reopened: true },
+            { repo: 'acme/<x>', number: 5, url: 'javascript:alert(1)', reopened: false },
+          ],
+        }),
+      ]),
+    );
+    assert.ok(
+      html.includes(
+        '<td><a href="https://github.com/acme/app/issues/4" rel="noopener noreferrer">acme/app#4</a> <span class="tag warn">reopened</span>, acme/&lt;x&gt;#5</td>',
+      ),
+    );
+    assert.ok(!html.includes('javascript:'));
+    assert.ok(html.includes('<td class="n">30.0 h</td>'));
+  });
+
   it('refuses an invalid model', () => {
     assert.throws(() => renderHtml({ range: {}, totals: {}, weeks: [], prs: [] }), /report model is not valid/);
   });
@@ -142,7 +215,11 @@ describe('renderMarkdown', () => {
     const md = renderMarkdown(model([prRow()]), '/home/u/.productivity/reports/r.html');
     assert.match(md, /Merged PRs: \*\*1\*\* over 2 weeks/);
     assert.match(md, /Median PR time, opened to merged: \*\*5\.0 h\*\*/);
-    assert.match(md, /\| 2026-W11 \| 2026-03-09 \| 0 \| — \|\n\| 2026-W10 \| 2026-03-02 \| 3 \| 5\.0 h \|/);
+    assert.match(md, /\| 2026-W11 \| 2026-03-09 \| 0 \| — \| — \| — \|\n\| 2026-W10 /);
+    assert.match(md, /Median lead time, issue opened to merged: \*\*30\.0 h\*\*/);
+    assert.match(md, /Issue-closing PRs: \*\*2\*\*; no issue: \*\*1\*\*; closed issue later reopened: \*\*1\*\*/);
+    assert.match(md, /\| Week \| Starts \| Merged \| Issue-closing \| Median PR time \| Median lead time \|/);
+    assert.match(md, /\| 2026-W10 \| 2026-03-02 \| 3 \| 67% \| 5\.0 h \| 30\.0 h \|/);
     assert.match(md, /Left out: 1 excluded repo/);
     assert.match(md, /- By channel \(inferred\): archon 2, local \(terminal or Quay\) 1/);
     assert.match(md, /- Archon match rate: \*\*60%\*\* \(3 of 5 completed implement runs matched to a merged PR\)/);

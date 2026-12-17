@@ -5,6 +5,11 @@
  * most 1,000 results per query, so a month that reports more than that is split in half, and
  * halved again, until each query fits.
  *
+ * Each PR record carries `closingIssues`: the issues GitHub links as closed by the PR, each with
+ * when it was opened and when it was last reopened, so the analyzer can measure lead time and
+ * flag a reopened issue. It also carries `headRef` (the head branch) and `commits`, each with the
+ * `Key: value` trailers of its message, so the analyzer can infer the channel a PR came from.
+ *
  * `run(args)` runs `gh` with an argument list and returns stdout; tests inject a fake.
  */
 
@@ -15,8 +20,10 @@ import { exclusionReason } from './filters.mjs';
 
 export const SEARCH_CAP = 1000;
 const PAGE_SIZE = 100;
-/** Closing issues and commits read per PR; a PR with more keeps only the first this many. */
-const LIST_SIZE = 100;
+/** Closing issues read per PR. A PR linking more than this records only the first ones. */
+export const CLOSING_ISSUES_LIMIT = 25;
+/** Commits read per PR. A PR with more than this records only the first ones. */
+const COMMITS_LIMIT = 100;
 const TRAILER_RE = /^([A-Za-z0-9][A-Za-z0-9-]*):[ \t]*(\S.*)$/;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
@@ -28,9 +35,15 @@ const QUERY = `query($q: String!, $after: String) {
       ... on PullRequest {
         number title url createdAt mergedAt headRefName
         headRepository { nameWithOwner }
-        closingIssuesReferences(first: ${LIST_SIZE}) { nodes { number repository { nameWithOwner } } }
-        commits(first: ${LIST_SIZE}) { nodes { commit { message } } }
+        commits(first: ${COMMITS_LIMIT}) { nodes { commit { message } } }
         repository { nameWithOwner isFork parent { nameWithOwner } }
+        closingIssuesReferences(first: ${CLOSING_ISSUES_LIMIT}) {
+          nodes {
+            number url createdAt
+            repository { nameWithOwner }
+            timelineItems(itemTypes: [REOPENED_EVENT], last: 1) { nodes { ... on ReopenedEvent { createdAt } } }
+          }
+        }
       }
     }
   }
@@ -82,8 +95,19 @@ function toRecord(node) {
     baseParent: node.repository.parent?.nameWithOwner ?? null,
     closingIssues: (node.closingIssuesReferences?.nodes ?? [])
       .filter((issue) => issue?.repository?.nameWithOwner && Number.isInteger(issue.number))
-      .map((issue) => ({ repo: issue.repository.nameWithOwner, number: issue.number })),
+      .map(toIssue),
     commits: (node.commits?.nodes ?? []).map((c) => ({ trailers: parseTrailers(c?.commit?.message) })),
+  };
+}
+
+/** A closing issue: where it lives, when it was opened, and when it was last reopened (or null). */
+function toIssue(issue) {
+  return {
+    repo: issue.repository.nameWithOwner,
+    number: issue.number,
+    url: issue.url,
+    createdAt: issue.createdAt,
+    reopenedAt: issue.timelineItems?.nodes?.at(-1)?.createdAt ?? null,
   };
 }
 

@@ -1,13 +1,17 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, or for their weekly shipping numbers.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, infers which channel (Archon, cloud, or local terminal-or-Quay) produced each one, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged) and the Archon match rate, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, or for their weekly shipping numbers.
 ---
 
 # Shipping Report
 
 Count delivered work, not activity. The headline is merged pull requests per week, with PR time
-(opened to merged) beside it. Lines of code and commit counts are left out on purpose: they grow
-with how verbose an agent is, not with what shipped.
+(opened to merged) beside it. Each PR is linked to the issues it closes: issue-closing PRs (planned
+work) and PRs with no linked issue (labelled "no issue") are shown separately, and both count as
+shipped. Issue-closing PRs also get a lead time, from the earliest linked issue opened to the PR
+merged, and a PR whose closed issue was reopened after it merged is flagged. Lines of code and
+commit counts are left out on purpose: they grow with how verbose an agent is, not with what
+shipped.
 
 One script does the work. You run it, read its output, and pass the summary on.
 
@@ -28,6 +32,8 @@ The script:
 - searches GitHub for merged PRs the signed-in user authored, in any repo, one calendar month per
   search from the baseline date to today, widened by a day at each end because GitHub's dates are
   UTC (a month over GitHub's 1,000-result cap is split further)
+- reads the issues each PR closes (GitHub's closing-issue links, up to 25 per PR), with when each
+  issue was opened and last reopened
 - drops PRs in repos on the exclude list, and fork syncs (a fork merged into itself, or its
   upstream merged into it)
 - stores the PRs in `~/.productivity/prs.jsonl`
