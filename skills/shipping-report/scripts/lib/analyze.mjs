@@ -475,7 +475,7 @@ export function analyze({
     },
     prs: rows,
     quality: qualityRates(rows, weeks),
-    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate, isFactory }),
+    effort: effortOf({ prs: rows, sessions, archonRuns, archonProblem, config, todayDate, isFactory, weeks }),
     comparison,
     factory: {
       configured: factoryConfigured(config),

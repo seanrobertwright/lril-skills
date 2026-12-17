@@ -31,14 +31,14 @@
  * are null. When Archon could not be read, every Archon figure is null.
  */
 
-import { hoursBetween, parseTimestamp } from './dates.mjs';
+import { hoursBetween, isoWeek, parseTimestamp } from './dates.mjs';
 import { inReportRange, runCounts } from './filters.mjs';
 import { archonWorktreeRepo } from './archon.mjs';
 import { CHANNELS } from './quality.mjs';
 
 export const GAP_MINUTES = 30;
 
-/** Hands-on hours and the number of joined sessions. */
+/** Hands-on hours, the number of joined sessions, and each joined session as `{ startMs, hours }`. */
 function handsOn(sessions, config, todayDate) {
   const times = [];
   for (const s of sessions) {
@@ -49,8 +49,7 @@ function handsOn(sessions, config, todayDate) {
     }
   }
   times.sort((a, b) => a - b);
-  let hours = 0;
-  let count = 0;
+  const spans = [];
   let start = null;
   let last = null;
   for (const ms of times) {
@@ -58,13 +57,47 @@ function handsOn(sessions, config, todayDate) {
       last = ms;
       continue;
     }
-    if (start !== null) hours += hoursBetween(start, last);
+    if (start !== null) spans.push({ startMs: start, hours: hoursBetween(start, last) });
     start = ms;
     last = ms;
-    count += 1;
   }
-  if (start !== null) hours += hoursBetween(start, last);
-  return { handsOnHours: hours, sessions: count };
+  if (start !== null) spans.push({ startMs: start, hours: hoursBetween(start, last) });
+  return { handsOnHours: spans.reduce((sum, s) => sum + s.hours, 0), sessions: spans.length, spans };
+}
+
+/**
+ * The leverage series: for each week in `weeks`, the hands-on hours of the joined sessions that
+ * started in it, its merged PRs per hands-on hour, and the tokens of the archon (non-factory)
+ * runs that started in it per merged archon PR that week. Archon figures are null when Archon
+ * could not be read.
+ */
+function weeklySeries({ weeks, spans, prs, runs, available, isFactory, timeZone }) {
+  const hoursByWeek = new Map();
+  for (const s of spans) {
+    const week = isoWeek(s.startMs, timeZone);
+    hoursByWeek.set(week, (hoursByWeek.get(week) ?? 0) + s.hours);
+  }
+  const tokensByWeek = new Map();
+  for (const run of runs) {
+    if (isFactory(run)) continue;
+    const week = isoWeek(parseTimestamp(run.startedAt), timeZone);
+    tokensByWeek.set(week, (tokensByWeek.get(week) ?? 0) + runTokens(run));
+  }
+  return weeks.map(({ week, start }) => {
+    const weekPrs = prs.filter((pr) => pr.week === week);
+    const handsOnHours = hoursByWeek.get(week) ?? 0;
+    const archonTokens = available ? (tokensByWeek.get(week) ?? 0) : null;
+    const archonPrs = weekPrs.filter((pr) => pr.channel === 'archon').length;
+    return {
+      week,
+      start,
+      handsOnHours,
+      merged: weekPrs.length,
+      prsPerHandsOnHour: ratio(weekPrs.length, handsOnHours),
+      archonTokens,
+      tokensPerArchonPr: archonTokens === null ? null : ratio(archonTokens, archonPrs),
+    };
+  });
 }
 
 const ENDED = new Set(['completed', 'cancelled', 'failed']);
@@ -101,10 +134,12 @@ const UNREAD = { available: false, ...Object.fromEntries(ARCHON_COST_KEYS.map((k
  *   { gapMinutes, handsOnHours, sessions,
  *     channels: [{ channel, merged, prsPerHandsOnHour, tokens, tokensPerPr }],   // every channel in CHANNELS
  *     total: { merged, prsPerHandsOnHour, tokens, tokensPerPr },
- *     archon: { available, runs, wastedRuns, wastedRate, tokens, wastedTokens, costUsd, costPerPrUsd } }
+ *     archon: { available, runs, wastedRuns, wastedRate, tokens, wastedTokens, costUsd, costPerPrUsd },
+ *     weeks: [{ week, start, handsOnHours, merged, prsPerHandsOnHour, archonTokens, tokensPerArchonPr }] }
+ *                                                       // one per week in `weeks`; see weeklySeries
  */
-export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate, isFactory = () => false }) {
-  const hands = handsOn(sessions, config, todayDate);
+export function effortOf({ prs, sessions, archonRuns, archonProblem, config, todayDate, isFactory = () => false, weeks = [] }) {
+  const { spans, ...hands } = handsOn(sessions, config, todayDate);
   const merged = (channel) => prs.filter((pr) => pr.channel === channel).length;
   const counted = archonRuns.filter((run) => runCounts(run, config, todayDate));
   const archon = archonProblem === null ? archonCost(counted, merged('archon'), isFactory) : UNREAD;
@@ -136,5 +171,6 @@ export function effortOf({ prs, sessions, archonRuns, archonProblem, config, tod
       tokensPerPr: channels.some((c) => c.merged > 0 && c.tokens === null) ? null : ratio(archon.tokens, prs.length),
     },
     archon,
+    weeks: weeklySeries({ weeks, spans, prs, runs: counted, available: archon.available, isFactory, timeZone: config.timeZone }),
   };
 }

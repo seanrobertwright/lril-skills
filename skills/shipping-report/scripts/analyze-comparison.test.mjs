@@ -178,3 +178,36 @@ describe('analyze: Software Factory channel', () => {
     assert.deepEqual(model.factory, { configured: false, runs: 0, mergedPrs: 1, stampedPrs: 1 });
   });
 });
+
+describe('analyze: weekly leverage series', () => {
+  it('gives every week its hands-on hours, merged PRs per hands-on hour and archon tokens per merged archon PR', () => {
+    const model = analyze({
+      config,
+      todayDate: '2026-10-18',
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stamped('archon')), pr('2026-10-14T10:00:00Z', stamped('archon'))],
+      sessions: [
+        { cwd: 'E:/app', timestamps: ['2026-09-29T09:00:00Z', '2026-09-29T09:30:00Z'] }, // W40: a 30-minute gap is not joined, so two sessions of 0 h
+        { cwd: 'E:/app', timestamps: ['2026-10-13T09:00:00Z', '2026-10-13T09:20:00Z', '2026-10-13T09:40:00Z', '2026-10-13T10:00:00Z'] }, // W42: 1 h
+      ],
+      archonRuns: [
+        { id: 'a', repo: 'acme/app', workflow: 'x:implement', status: 'completed', startedAt: '2026-10-12T08:00:00Z', tokens: { input: 300, output: 100 } },
+        { id: 'b', repo: 'acme/app', workflow: 'x:implement', status: 'failed', startedAt: '2026-10-06T08:00:00Z', tokens: { input: 50, output: 50 } },
+      ],
+    });
+    assert.deepEqual(
+      model.effort.weeks.map(({ week, handsOnHours, merged, prsPerHandsOnHour, archonTokens, tokensPerArchonPr }) => ({
+        week,
+        handsOnHours,
+        merged,
+        prsPerHandsOnHour,
+        archonTokens,
+        tokensPerArchonPr,
+      })),
+      [
+        { week: '2026-W40', handsOnHours: 0, merged: 1, prsPerHandsOnHour: null, archonTokens: 0, tokensPerArchonPr: null },
+        { week: '2026-W41', handsOnHours: 0, merged: 0, prsPerHandsOnHour: null, archonTokens: 100, tokensPerArchonPr: null },
+        { week: '2026-W42', handsOnHours: 1, merged: 2, prsPerHandsOnHour: 2, archonTokens: 400, tokensPerArchonPr: 200 },
+      ],
+    );
+  });
+});
