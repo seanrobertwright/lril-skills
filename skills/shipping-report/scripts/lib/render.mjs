@@ -807,6 +807,23 @@ export function renderMarkdown(model, htmlPath) {
       `- Archon match rate: **${formatPercent(t.rate)}** (${t.matchedRuns} of ${t.completedRuns} completed implement runs matched to a merged PR)`,
     );
   }
+  const { comparison, factory } = model;
+  if (comparison) {
+    if (comparison.weeks.length === 0) lines.push(`- Since Archon: no whole week since ${comparison.since} yet`);
+    else {
+      const perWeek = comparison.channels.map((c) => `${channelLabel(c.channel)} ${c.perWeek.toFixed(1)}`);
+      lines.push(
+        `- Since Archon, same ${comparison.weeks.length} weeks from ${comparison.from}: merged PRs a week by channel${perWeek.length ? `: ${perWeek.join(', ')}` : ': none'}`,
+      );
+    }
+  }
+  if (factory) {
+    if (factory.runs === 0 && factory.mergedPrs === 0) lines.push('- Software Factory: no runs yet');
+    else {
+      const runs = factory.runs === null ? 'runs not read' : `${factory.runs} factory run${factory.runs === 1 ? '' : 's'}`;
+      lines.push(`- Software Factory: ${runs}, ${factory.mergedPrs} merged PR${factory.mergedPrs === 1 ? '' : 's'}`);
+    }
+  }
   const dropped = Object.entries(totals.dropped ?? {}).filter(([, n]) => n > 0);
   if (model.quality) {
     const q = model.quality.totals;

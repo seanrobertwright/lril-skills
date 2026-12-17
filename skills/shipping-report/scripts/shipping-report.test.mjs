@@ -214,6 +214,26 @@ describe('main', () => {
       assert.match(offline.summary, /- Quality: 100% reverted/);
     }));
 
+  it('shows the Software Factory as "no runs yet" until a recorded Archon run matches the factory matcher', () =>
+    withHome((dir) => {
+      const recorded = fs.readFileSync(new URL('./fixtures/archon-runs.json', import.meta.url), 'utf8');
+      const opts = { env: { SHIPPING_REPORT_HOME: dir }, archon: () => recorded, projects: path.join(dir, 'no-projects'), nowMs: parseTimestamp('2026-12-20T12:00:00Z'), log: () => {} };
+
+      writeConfig(dir, { baseline: '2026-10-01', exclude: [], timeZone: 'UTC' });
+      const before = main(['--offline'], opts);
+      assert.match(fs.readFileSync(before.htmlPath, 'utf8'), /Software Factory: no runs yet/);
+      assert.match(before.summary, /^- Software Factory: no runs yet$/m);
+
+      writeConfig(dir, { baseline: '2026-10-01', exclude: [], timeZone: 'UTC', factory: { packs: ['octo.lril-sdlc'] } });
+      const after = main(['--offline'], opts);
+      const runs = after.model.factory.runs;
+      assert.ok(runs > 0, 'the recorded runs from the octo.lril-sdlc pack match');
+      const html = fs.readFileSync(after.htmlPath, 'utf8');
+      assert.doesNotMatch(html, /no runs yet/);
+      assert.match(html, new RegExp(`${runs} factory runs?; 0 merged PRs`));
+      assert.match(after.summary, new RegExp(`^- Software Factory: ${runs} factory runs?, 0 merged PRs$`, 'm'));
+    }));
+
   it('creates the default config on first run', () =>
     withHome((dir) => {
       const logs = [];

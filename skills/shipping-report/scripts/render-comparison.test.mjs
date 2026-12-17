@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { analyze } from './lib/analyze.mjs';
-import { renderHtml } from './lib/render.mjs';
+import { renderHtml, renderMarkdown } from './lib/render.mjs';
 
 const config = { baseline: '2026-09-28', exclude: [], timeZone: 'UTC' };
 const ARCHON = { name: 'Archon adopted', date: '2026-10-09', channel: 'archon' };
@@ -168,5 +168,16 @@ describe('renderHtml: weekly series', () => {
     ]) {
       assert.ok(labels.includes(label), `a chart labelled "${label}" (found: ${labels.join('; ')})`);
     }
+  });
+});
+
+describe('renderMarkdown: comparison and factory', () => {
+  it('gives each channel’s merged PRs a week over the comparison weeks, and the factory state', () => {
+    const model = fullModel({
+      prs: [pr('2026-09-29T10:00:00Z'), pr('2026-10-13T10:00:00Z', stampedVia('archon')), pr('2026-10-14T10:00:00Z'), pr('2026-10-20T10:00:00Z')],
+    });
+    const summary = renderMarkdown(model);
+    assert.match(summary, /^- Since Archon, same 2 weeks from 2026-10-12: merged PRs a week by channel: archon 0\.5, local \(terminal or Quay\) 1\.0$/m);
+    assert.match(summary, /^- Software Factory: no runs yet$/m);
   });
 });
