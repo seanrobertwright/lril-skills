@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { currentLogin, fetchMergedPrs, SEARCH_CAP } from './lib/github.mjs';
+import { currentLogin, fetchMergedPrs, graphql, GraphqlError, SEARCH_CAP, withBackoff } from './lib/github.mjs';
 
 const config = { baseline: '2026-01-01', exclude: ['acme/sandbox'], timeZone: 'UTC' };
 
@@ -201,5 +201,29 @@ describe('currentLogin', () => {
   it('rejects an unexpected login', () => {
     assert.equal(currentLogin(() => 'octocat\n'), 'octocat');
     assert.throws(() => currentLogin(() => 'not a login'), /unexpected login/);
+  });
+});
+
+describe('graphql', () => {
+  /** What ghRunner throws when gh exits non-zero: the --include headers stay in front of the body. */
+  function failing(body) {
+    return () => {
+      const err = new Error('gh api graphql failed: HTTP 200');
+      err.stdout = `HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nX-Ratelimit-Remaining: 4000\r\n\r\n${body}`;
+      err.stderr = '';
+      throw err;
+    };
+  }
+
+  it('reads GraphQL errors from a failure whose stdout carries response headers, through withBackoff too', () => {
+    const body = JSON.stringify({ errors: [{ message: 'Could not resolve to a PullRequest' }] });
+    for (const run of [failing(body), withBackoff(failing(body), { sleep: () => {} })]) {
+      assert.throws(() => graphql(run, 'query { x }'), (err) => err instanceof GraphqlError && /Could not resolve/.test(err.message));
+    }
+  });
+
+  it('reads data from output that carries response headers', () => {
+    const run = () => `HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ data: { ok: 1 } })}`;
+    assert.deepEqual(graphql(run, 'query { x }'), { ok: 1 });
   });
 });

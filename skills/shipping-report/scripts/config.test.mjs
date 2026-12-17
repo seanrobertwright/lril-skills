@@ -20,7 +20,9 @@ function problemsOf(raw) {
 
 describe('parseConfig', () => {
   it('accepts a valid config and lowercases the exclude list', () => {
-    assert.deepEqual(parseConfig(good), { ...good, exclude: ['acme/sandbox'] });
+    const { lineCountExclude, ...rest } = parseConfig(good);
+    assert.deepEqual(rest, { ...good, exclude: ['acme/sandbox'] });
+    assert.ok(Array.isArray(lineCountExclude));
   });
   it('rejects a malformed baseline, naming the key', () => {
     const [p] = problemsOf({ ...good, baseline: '2026-13-01' });
@@ -59,6 +61,22 @@ describe('parseConfig', () => {
     assert.match(problemsOf({ ...good, factory: { workflows: [''] } })[0], /^factory\.workflows\[0\]: must not be empty/);
     assert.match(problemsOf({ ...good, sweepRoots: '~/Projects' })[0], /^sweepRoots: must be a list/);
     assert.match(problemsOf({ ...good, sweepRoots: [' '] })[0], /^sweepRoots\[0\]: must not be empty/);
+  });
+  it('reads the line-count exclusion globs, defaulting to lockfiles, generated, vendored and snapshot files', () => {
+    const defaults = parseConfig(good).lineCountExclude;
+    for (const glob of ['package-lock.json', '*.lock', '**/vendor/**', '**/__snapshots__/**', '*.min.js']) {
+      assert.ok(defaults.includes(glob), `default list should hold ${glob}`);
+    }
+    assert.deepEqual(parseConfig({ ...good, lineCountExclude: ['docs/**'] }).lineCountExclude, ['docs/**']);
+    assert.deepEqual(parseConfig({ ...good, lineCountExclude: [] }).lineCountExclude, []);
+  });
+  it('rejects an invalid line-count glob, naming the entry and the problem', () => {
+    assert.match(problemsOf({ ...good, lineCountExclude: 'yarn.lock' })[0], /^lineCountExclude: must be a list/);
+    assert.match(problemsOf({ ...good, lineCountExclude: [''] })[0], /^lineCountExclude\[0\]: must not be empty/);
+    assert.match(problemsOf({ ...good, lineCountExclude: ['ok/**', 'src/[ab'] })[0], /^lineCountExclude\[1\]: "src\/\[ab" is not a valid glob \(unclosed "\["\)/);
+    assert.match(problemsOf({ ...good, lineCountExclude: ['{a,b'] })[0], /^lineCountExclude\[0\]: .* \(unclosed "\{"\)/);
+    assert.match(problemsOf({ ...good, lineCountExclude: ['dist\\*.js'] })[0], /^lineCountExclude\[0\]: .* \(use \/ to separate folders/);
+    assert.match(problemsOf({ ...good, lineCountExclude: ['!keep.lock'] })[0], /^lineCountExclude\[0\]: .* \(negation with "!" is not supported/);
   });
   it('rejects a non-object', () => {
     assert.throws(() => parseConfig([]), ConfigError);

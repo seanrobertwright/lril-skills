@@ -1,8 +1,8 @@
 /**
  * The JSONL store in the data folder. Each source keeps its records in its own file, one record
  * per line, keyed by `id`: merged PRs in `prs.jsonl`, keyed `owner/repo#number`, and revert
- * commits in `revert-commits.jsonl`, keyed `owner/repo@sha`. Saving merges by id, so a record
- * fetched again replaces its old line.
+ * commits in `revert-commits.jsonl` and direct pushes in `direct-pushes.jsonl`, both keyed
+ * `owner/repo@sha`. Saving merges by id, so a record fetched again replaces its old line.
  *
  * `cursors.json` holds one cursor per source, recording how far that source has been read, so a
  * later run fetches only what is new.
@@ -17,6 +17,7 @@ import path from 'node:path';
 
 export const PRS_FILE = 'prs.jsonl';
 export const REVERT_COMMITS_FILE = 'revert-commits.jsonl';
+export const PUSHES_FILE = 'direct-pushes.jsonl';
 export const CURSORS_FILE = 'cursors.json';
 
 /** Write `text` to `dir/name` through a temporary file and a rename. */

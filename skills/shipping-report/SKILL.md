@@ -1,6 +1,6 @@
 ---
 name: shipping-report
-description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, reopened issues, review and CI churn, human touch-ups), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, a same-period comparison of every channel over the weeks since Archon was adopted (did Archon help?), the Software Factory channel, a limitations section, and markers for the dated events in events.yaml on every chart, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
+description: Measure how much the user ships. Collects their merged pull requests from every GitHub repo, stores them in ~/.productivity/, decides which channel (factory, Archon, cloud, Quay, terminal) produced each one from the Shipped-Via commit stamps or, for unstamped PRs, by inference, and produces a self-contained HTML dashboard of merged PRs per week by channel, PR time (opened to merged), the share that close a linked issue, lead time (issue opened to merged), quality signals (reverts, follow-up fixes, reopened issues, review and CI churn, human touch-ups), leverage (merged PRs per hands-on hour, tokens per merged PR, the Archon wasted-run rate and API-equivalent cost), the Archon match rate, each PR's volume (commits, lines and files changed, lockfiles and generated files left out), the commits pushed straight to a default branch without a PR (unreviewed shipping), a same-period comparison of every channel over the weeks since Archon was adopted (did Archon help?), the Software Factory channel, a limitations section, and markers for the dated events in events.yaml on every chart, plus a short summary in chat. Use when the user types /shipping-report, or asks how much they have shipped, how many PRs they merged, whether their output is going up, how often their PRs get reverted or need a fix, or for their weekly shipping numbers. Also offers, with the user's consent, to install the Shipped-Via stamp hook that makes channels exact.
 ---
 
 # Shipping Report
@@ -10,8 +10,10 @@ Count delivered work, not activity. The headline is merged pull requests per wee
 work) and PRs with no linked issue (labelled "no issue") are shown separately, and both count as
 shipped. Issue-closing PRs also get a lead time, from the earliest linked issue opened to the PR
 merged, and a PR whose closed issue was reopened after it merged is flagged. Lines of code and
-commit counts are left out on purpose: they grow with how verbose an agent is, not with what
-shipped.
+commit counts are never a headline: they grow with how verbose an agent is, not with what shipped.
+They appear only as supporting detail per PR, with lockfiles, generated files, vendored content and
+snapshots left out. Commits pushed straight to a default branch, with no PR, are shown apart as
+unreviewed shipping and change no PR number.
 
 One script does the work. You run it, read its output, and pass the summary on.
 
@@ -81,11 +83,20 @@ The script:
 - reads the quality detail of each new PR (one GitHub call per PR): body, merge commit, files,
   commit messages, reviews and failed CI check runs. A PR whose detail cannot be read is named on
   stderr and reported without it
+- reads the volume of each stored PR that has none yet (one GitHub call per PR, so PRs stored
+  before volume was collected get theirs too): commits, lines added and deleted, files changed, and
+  every changed file with its own line counts (one more call per further 100 files). A PR GitHub
+  cannot answer for is named on stderr and tried again next run
+- reads the default-branch history of each repo the user owns (forks and organisation repos left
+  out) that was pushed since the last run, and keeps the user's commits that no merged PR carries:
+  the direct pushes. If that read fails, the reason goes to stderr and the pushes stored before
+  are used
 - searches GitHub's commit search once for the user's revert commits ("This reverts commit") in
   the same date range, so a revert pushed straight to a default branch is seen. If that search
   fails, the reason goes to stderr and the revert commits stored before are used
-- stores the PRs in `~/.productivity/prs.jsonl` after each month and the revert commits in
-  `~/.productivity/revert-commits.jsonl`, writing to a temporary file and renaming it, so a run
+- stores the PRs in `~/.productivity/prs.jsonl` after each month, the revert commits in
+  `~/.productivity/revert-commits.jsonl` and the direct pushes in
+  `~/.productivity/direct-pushes.jsonl`, writing to a temporary file and renaming it, so a run
   that is interrupted keeps what it fetched and never leaves a broken file
 - waits and retries when GitHub rate-limits a call, for as long as the limit headers say, and says
   so on stderr
@@ -110,7 +121,7 @@ The script:
 - prints the chat summary to stdout
 
 The first run is the slow one: it searches every month since the baseline (the search reads each
-PR's commits too), reads every PR's quality detail (one call per PR), and may sit out a rate limit. Later runs fetch only what is new.
+PR's commits too), reads every PR's quality detail and volume (two calls per PR), and may sit out a rate limit. Later runs fetch only what is new.
 If a run stops partway, run it again; it resumes where it stopped. Add `--offline` to report from
 the stored PRs without searching GitHub.
 
@@ -146,6 +157,16 @@ poor results does not look like success:
   over every merged PR. Only stamped PRs can have them.
 
 Until a PR's channel is known it is counted as `local`.
+
+## Volume and unreviewed shipping
+
+- **Volume** is supporting detail in the PR table: commits, lines added, lines deleted and files
+  changed. Files matching the `lineCountExclude` globs are left out of the line and file counts.
+  Every changed file is read, page by page, so a match anywhere in a large PR is left out.
+- **Unreviewed shipping** is its own section: commits the user authored on the default branch of a
+  repo they own that no merged PR carries, per week and per repo. They are not counted in merged
+  PRs, channels, quality or any other PR number, and a counted PR's merge commit is never taken
+  for one. Repos on the exclude list are left out here too.
 
 ## Leverage and cost
 
@@ -217,6 +238,7 @@ date or an unknown channel stops the run with exit 2 and a message naming the en
 | `exclude` | `[]` | Repos to leave out of every number, as `"owner/repo"`. Case does not matter. |
 | `timeZone` | the system zone on first run | IANA zone such as `"America/New_York"`. Weeks are ISO weeks (Monday start) of the merge date in this zone. |
 | `factory` | not set | Optional. The Software Factory matcher, used by the stamp hook and by the report for past Archon runs: `{ "workflows": [...], "packs": [...] }`, lists of name globs. See [HOOK.md](HOOK.md). |
+| `lineCountExclude` | lockfile, generated, vendored and snapshot globs | Optional. Path globs left out of PR line and file counts, replacing the defaults: `*.lock`, `*.lockb`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `go.sum`, `*.min.js`, `*.min.css`, `*.map`, `*.generated.*`, `**/generated/**`, `**/dist/**`, `**/vendor/**`, `**/third_party/**`, `**/node_modules/**`, `**/__snapshots__/**`, `*.snap`. A glob with no `/` matches a file name in any folder; one with a `/` matches from the repo root. `*`, `?`, `**`, `[abc]` and `{a,b}` work; an invalid glob stops the run naming it. |
 | `sweepRoots` | not set | Optional. Folders the hook installer sweeps for existing repos. See [HOOK.md](HOOK.md). |
 
 Set `SHIPPING_REPORT_HOME` to keep the data somewhere other than `~/.productivity/`. All data stays
