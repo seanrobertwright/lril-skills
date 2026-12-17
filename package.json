@@ -19,7 +19,7 @@
   ],
   "license": "MIT",
   "scripts": {
-    "test": "node --test skills/how-its-made/scripts/render-report.test.mjs skills/help-me/scripts/build-checklist.test.mjs skills/shipping-report/scripts/dates.test.mjs skills/shipping-report/scripts/config.test.mjs skills/shipping-report/scripts/github.test.mjs skills/shipping-report/scripts/analyze.test.mjs skills/shipping-report/scripts/render.test.mjs skills/shipping-report/scripts/shipping-report.test.mjs skills/shipping-report/scripts/stamp-hook.test.mjs skills/shipping-report/scripts/install-hook.test.mjs"
+    "test": "node --test \"skills/**/*.test.mjs\""
   },
   "engines": {
     "node": ">=18.0.0"
