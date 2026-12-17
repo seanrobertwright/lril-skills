@@ -217,6 +217,13 @@ export function validateModel(model) {
     problems.push('archon: needs matchRate with a repos list');
   }
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
+  if (model.events !== undefined) {
+    if (!Array.isArray(model.events)) problems.push('events: must be a list');
+    else
+      model.events.forEach((e, i) => {
+        if (!e || !['name', 'date', 'week'].every((k) => typeof e[k] === 'string')) problems.push(`events[${i}]: needs name, date and week`);
+      });
+  }
   problems.push(...qualityProblems(model.quality));
   problems.push(...effortProblems(model.effort));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
@@ -231,11 +238,12 @@ function niceMax(value) {
 }
 
 /**
- * The frame every weekly chart shares: grid lines with value ticks, month labels and the x axis.
+ * The frame every weekly chart shares: grid lines with value ticks, month labels, the x axis and
+ * a marker for each dated event (see analyze.mjs `events`) in the middle of its week.
  * `bars(week, i, { x, barW, baseline, scale })` returns the SVG for one week's bars, where
  * `baseline` is the y of the x axis and `scale(v)` is the height in pixels of a bar worth `v`.
  */
-function weeklyChartSvg({ weeks, max, label, format = String, bars }) {
+function weeklyChartSvg({ weeks, max, label, format = String, bars, events = [] }) {
   const width = 960;
   const height = 240;
   const pad = { top: 16, right: 12, bottom: 36, left: 48 };
@@ -269,6 +277,16 @@ function weeklyChartSvg({ weeks, max, label, format = String, bars }) {
     }
   });
   out.push(`<line class="axis" x1="${pad.left}" x2="${width - pad.right}" y1="${baseline}" y2="${baseline}"/>`);
+  for (const event of events) {
+    const i = weeks.findIndex((w) => w.week === event.week);
+    if (i === -1) continue;
+    const x = (pad.left + i * slot + slot / 2).toFixed(1);
+    out.push(
+      `<g class="event"><title>${esc(`${event.name} (${event.date})`)}</title>` +
+        `<line x1="${x}" x2="${x}" y1="${pad.top}" y2="${baseline}"/>` +
+        `<text x="${x}" y="${pad.top - 4}" text-anchor="middle">${esc(event.name)}</text></g>`,
+    );
+  }
   out.push('</svg>');
   return out.join('');
 }
@@ -278,7 +296,7 @@ function barRect({ cls, x, y, barW, h, title }) {
 }
 
 /** A bar chart over the weekly series. `pick(week)` gives the bar value (null for no bar). */
-export function barChartSvg({ weeks, pick, label, describe, format = String }) {
+export function barChartSvg({ weeks, pick, label, describe, format = String, events = [] }) {
   const values = weeks.map(pick);
   const max = niceMax(Math.max(0, ...values.filter((v) => v !== null)));
   return weeklyChartSvg({
@@ -286,6 +304,7 @@ export function barChartSvg({ weeks, pick, label, describe, format = String }) {
     max,
     label,
     format,
+    events,
     bars: (w, i, { x, barW, baseline, scale }) => {
       const v = values[i];
       if (v === null || v <= 0) return '';
@@ -301,12 +320,13 @@ function channelsPresent(model) {
 }
 
 /** A stacked bar chart: one bar per week, one segment per channel in `channels`. */
-export function channelChartSvg({ weeks, channels, label }) {
+export function channelChartSvg({ weeks, channels, label, events = [] }) {
   const max = niceMax(Math.max(0, ...weeks.map((w) => w.merged)));
   return weeklyChartSvg({
     weeks,
     max,
     label,
+    events,
     bars: (w, _i, { x, barW, baseline, scale }) => {
       let base = baseline;
       const out = [];
@@ -385,6 +405,8 @@ h2 { font-size: 18px; margin: 36px 0 8px; }
 .chart .grid { stroke: var(--line); stroke-width: 1; }
 .chart .axis { stroke: var(--muted); stroke-width: 1; }
 .chart .tick { fill: var(--muted); font-size: 12px; }
+.chart .event line { stroke: #d1242f; stroke-width: 1.5; stroke-dasharray: 4 3; }
+.chart .event text { fill: #d1242f; font-size: 11px; }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -485,6 +507,7 @@ function archonRunsNote(archon) {
 export function renderHtml(model) {
   validateModel(model);
   const { range, totals, weeks, prs } = model;
+  const events = model.events ?? [];
   const styleHash = crypto.createHash('sha256').update(CSS).digest('base64');
   const avg = weeks.length ? (totals.mergedPrs / weeks.length).toFixed(1) : '0';
   const dropped = Object.entries(totals.dropped ?? {})
@@ -497,6 +520,7 @@ export function renderHtml(model) {
     pick: (w) => w.merged,
     label: 'Merged pull requests per week',
     describe: (w) => `Week of ${w.start} (${w.week}): ${w.merged} merged`,
+    events,
   });
   const timeChart = barChartSvg({
     weeks,
@@ -504,9 +528,10 @@ export function renderHtml(model) {
     label: 'Median PR time per week, in hours',
     describe: (w) => `Week of ${w.start} (${w.week}): median PR time ${formatHours(w.medianPrTimeHours)}`,
     format: (v) => `${Math.round(v)} h`,
+    events,
   });
   const channels = channelsPresent(model);
-  const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel' });
+  const channelChart = channelChartSvg({ weeks, channels, label: 'Merged pull requests per week, by channel', events });
   const channelHeads = channels.map((c) => `<th scope="col">${esc(channelLabel(c))}</th>`).join('');
   const shareChart = barChartSvg({
     weeks,
@@ -515,6 +540,7 @@ export function renderHtml(model) {
     describe: (w) =>
       `Week of ${w.start} (${w.week}): ${w.issueClosingPrs} of ${w.merged} close an issue (${formatShare(w.issueClosingShare)}), ${w.noIssuePrs} no issue`,
     format: (v) => `${Math.round(v)}%`,
+    events,
   });
   const weekRows = [...weeks]
     .reverse()

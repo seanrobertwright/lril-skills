@@ -6,6 +6,7 @@
  * Report model:
  *   {
  *     range:  { from, to, timeZone },        // from = baseline, or the first counted merge if later
+ *     events: [{ name, date, week, channel }],  // dated events from events.yaml in the range, oldest first
  *     totals: { mergedPrs, medianPrTimeHours, issueClosingPrs, noIssuePrs, medianLeadTimeHours,
  *               reopenedPrs, byChannel, stampedByChannel, stampedPrs, humanTouchUps, weeks, dropped: { 'excluded repo', 'fork sync',
  *               'bad timestamp', 'outside range' } },
@@ -292,10 +293,22 @@ function linkage(closingIssues, mergedMs) {
   };
 }
 
+/**
+ * The dated events whose date falls in the chart range, oldest first, each with its ISO week.
+ * An undated event is left out until it is given a date.
+ */
+function datedEvents(events, from, to) {
+  return events
+    .filter((e) => e.date !== null && e.date >= from && e.date <= to)
+    .map((e) => ({ name: e.name, date: e.date, week: isoWeekOfDate(e.date), channel: e.channel ?? null }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+}
+
 export function analyze({
   prs,
   commits = [],
   config,
+  events = [],
   todayDate,
   archonRuns = [],
   archonProblem = null,
@@ -385,6 +398,7 @@ export function analyze({
 
   return {
     range: { from, to: todayDate, timeZone },
+    events: datedEvents(events, from, todayDate),
     totals: {
       mergedPrs: counted.length,
       medianPrTimeHours: median(counted.map((pr) => pr.prTimeHours)),
