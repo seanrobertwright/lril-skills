@@ -106,7 +106,48 @@ describe('fetchMergedPrs', () => {
       headRepo: 'acme/app',
       baseIsFork: false,
       baseParent: null,
+      closingIssues: [],
     });
+  });
+
+  it('records the issues each PR closes, with when each was opened and last reopened', () => {
+    const issueNode = (repo, number, createdAt, reopens) => ({
+      number,
+      url: `https://github.com/${repo}/issues/${number}`,
+      createdAt,
+      repository: { nameWithOwner: repo },
+      timelineItems: { nodes: reopens.map((at) => ({ createdAt: at })) },
+    });
+    const { run } = fakeGh(() =>
+      page([
+        node('acme/app', 1, {
+          closingIssuesReferences: {
+            nodes: [
+              issueNode('acme/app', 10, '2025-12-20T00:00:00Z', []),
+              issueNode('acme/specs', 3, '2025-12-21T00:00:00Z', ['2026-01-09T00:00:00Z']),
+            ],
+          },
+        }),
+        node('acme/app', 2, { closingIssuesReferences: { nodes: [] } }),
+      ]),
+    );
+    const { prs } = fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' });
+    assert.deepEqual(prs[0].closingIssues, [
+      { repo: 'acme/app', number: 10, url: 'https://github.com/acme/app/issues/10', createdAt: '2025-12-20T00:00:00Z', reopenedAt: null },
+      { repo: 'acme/specs', number: 3, url: 'https://github.com/acme/specs/issues/3', createdAt: '2025-12-21T00:00:00Z', reopenedAt: '2026-01-09T00:00:00Z' },
+    ]);
+    assert.deepEqual(prs[1].closingIssues, []);
+  });
+
+  it('asks GitHub for closing issues and their latest reopen', () => {
+    let query = '';
+    const run = (args) => {
+      query = args.find((a) => a.startsWith('query=')) ?? query;
+      return JSON.stringify({ data: { search: page([]) } });
+    };
+    fetchMergedPrs({ config, todayDate: '2026-01-31', run, login: 'me' });
+    assert.match(query, /closingIssuesReferences\(first: \d+\)/);
+    assert.match(query, /timelineItems\(itemTypes: \[REOPENED_EVENT\], last: 1\)/);
   });
 
   it('surfaces GraphQL errors', () => {

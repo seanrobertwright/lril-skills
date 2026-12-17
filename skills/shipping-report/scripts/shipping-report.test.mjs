@@ -54,6 +54,17 @@ function fakeGh(calls = [], revertCommits = []) {
             mergedAt: '2026-03-02T04:00:00Z',
             headRepository: { nameWithOwner: 'acme/app' },
             repository: { nameWithOwner: 'acme/app', isFork: false, parent: null },
+            closingIssuesReferences: {
+              nodes: [
+                {
+                  number: 3,
+                  url: 'https://github.com/acme/app/issues/3',
+                  createdAt: '2026-03-01T00:00:00Z',
+                  repository: { nameWithOwner: 'acme/app' },
+                  timelineItems: { nodes: [] },
+                },
+              ],
+            },
           },
         ]
       : [];
@@ -79,6 +90,8 @@ describe('main', () => {
       const html = fs.readFileSync(result.htmlPath, 'utf8');
       assert.ok(html.includes('&lt;b&gt;bold&lt;/b&gt;'));
       assert.match(result.summary, /Median PR time, opened to merged: \*\*4\.0 h\*\*/);
+      assert.match(result.summary, /Median lead time, issue opened to merged: \*\*28\.0 h\*\*/);
+      assert.ok(html.includes('<a href="https://github.com/acme/app/issues/3" rel="noopener noreferrer">acme/app#3</a>'));
     }));
 
   it('stores quality detail once and reports it', () =>
