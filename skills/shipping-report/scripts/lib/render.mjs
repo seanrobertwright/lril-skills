@@ -73,6 +73,12 @@ export function formatPerPr(value) {
 
 const RATE_FORMATS = { percent: formatPercent, perPr: formatPerPr };
 
+/** A count with thousands separators, signed with `sign` (`+`, `−` or none), or a dash for none. */
+export function formatCount(n, sign = '') {
+  if (n === null || n === undefined) return '—';
+  return `${sign}${n.toLocaleString('en-US')}`;
+}
+
 function rateProblems(row, where) {
   const problems = [];
   if (!Number.isInteger(row?.merged) || row.merged < 0) problems.push(`${where}: needs a non-negative integer merged`);
@@ -97,6 +103,33 @@ function qualityProblems(quality) {
   problems.push(...listProblems(quality.weeks, 'quality.weeks'));
   problems.push(...listProblems(quality.channels, 'quality.channels'));
   return problems;
+}
+
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+
+/** Problems with the optional direct-push bucket (see pushes.mjs). */
+function pushProblems(pushes) {
+  if (pushes === undefined) return [];
+  if (!pushes || typeof pushes !== 'object') return ['pushes: must be an object'];
+  const problems = [];
+  if (!isCount(pushes.total)) problems.push('pushes.total: must be a non-negative integer');
+  if (!Array.isArray(pushes.weeks) || pushes.weeks.some((w) => typeof w?.week !== 'string' || !isCount(w.pushes))) {
+    problems.push('pushes.weeks: must be a list of { week, pushes }');
+  }
+  if (!Array.isArray(pushes.repos) || pushes.repos.some((r) => typeof r?.repo !== 'string' || !isCount(r.pushes))) {
+    problems.push('pushes.repos: must be a list of { repo, pushes }');
+  }
+  if (!Array.isArray(pushes.recent)) problems.push('pushes.recent: must be a list');
+  return problems;
+}
+
+/** Problems with the optional line-count settings. */
+function lineCountProblems(lineCounts) {
+  if (lineCounts === undefined) return [];
+  if (!lineCounts || !Array.isArray(lineCounts.exclude) || !isCount(lineCounts.measuredPrs)) {
+    return ['lineCounts: needs an exclude list and a non-negative integer measuredPrs'];
+  }
+  return [];
 }
 
 /** A 0..1 share as a whole percentage, or a dash for no value. */
@@ -129,6 +162,8 @@ export function validateModel(model) {
   }
   if (!Array.isArray(model.prs)) problems.push('prs: must be a list');
   problems.push(...qualityProblems(model.quality));
+  problems.push(...pushProblems(model.pushes));
+  problems.push(...lineCountProblems(model.lineCounts));
   if (problems.length) throw new Error(`report model is not valid:\n  - ${problems.join('\n  - ')}`);
   return model;
 }
@@ -289,6 +324,7 @@ a { color: var(--bar); }
 ${CHANNEL_CSS}
 .tag { color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
 .tag.warn { color: #b35900; border-color: #b35900; }
+code { font-size: 12px; }
 `;
 
 function link(url, text) {
@@ -310,7 +346,53 @@ function issuesCell(pr) {
 
 function prRow(pr) {
   const channel = `${esc(channelLabel(pr.channel))} <span class="note">(${esc(pr.confidence)} from ${esc(pr.inferredFrom)})</span>`;
-  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td></tr>`;
+  return `<tr><td>${esc(pr.mergedDate)}</td><td>${esc(pr.repo)}#${esc(pr.number)}</td><td>${link(pr.url, pr.title)}</td><td>${issuesCell(pr)}</td><td>${channel}</td><td class="n">${esc(formatHours(pr.prTimeHours))}</td><td class="n">${esc(formatHours(pr.leadTimeHours))}</td>${volumeCells(pr.volume)}</tr>`;
+}
+
+/** Commits, lines added, lines deleted and files changed, or dashes for a PR with no volume. */
+function volumeCells(volume) {
+  const v = volume ?? {};
+  return [formatCount(v.commits), formatCount(v.additions, '+'), formatCount(v.deletions, '−'), formatCount(v.files)]
+    .map((text) => `<td class="n">${esc(text)}</td>`)
+    .join('');
+}
+
+/** What the volume columns leave out, or nothing for a model without line-count settings. */
+function lineCountNote(lineCounts, prCount) {
+  if (!lineCounts) return '';
+  const globs = lineCounts.exclude.map((g) => `<code>${esc(g)}</code>`).join(', ');
+  const left = globs ? `Lines and files changed leave out files matching ${globs}.` : 'No files are left out of line counts.';
+  return `<p class="note">Volume is supporting detail, not a measure of value. ${left} Volume was read for ${esc(lineCounts.measuredPrs)} of ${esc(prCount)} PRs.</p>`;
+}
+
+/** The unreviewed-shipping section: direct pushes, apart from every PR number. */
+function pushSection(pushes) {
+  if (!pushes) return '';
+  const intro =
+    '<p class="note">Commits pushed straight to the default branch of a repo you own, with no pull request. They are not counted in any PR number above.</p>';
+  if (pushes.total === 0) return `<h2>Unreviewed shipping</h2>\n${intro}<p class="note">No direct pushes to a default branch in this range.</p>`;
+  const chart = barChartSvg({
+    weeks: pushes.weeks,
+    pick: (w) => w.pushes,
+    label: 'Direct pushes per week',
+    describe: (w) => `Week of ${w.start} (${w.week}): ${w.pushes} direct pushes`,
+  });
+  const repoRows = pushes.repos.map((r) => `<tr><td>${esc(r.repo)}</td><td class="n">${esc(r.pushes)}</td></tr>`).join('');
+  const shown = pushes.recent.slice(0, TABLE_LIMIT);
+  const pushRows = shown
+    .map((p) => `<tr><td>${esc(p.date)}</td><td>${esc(p.repo)}</td><td>${link(p.url, p.title)}</td></tr>`)
+    .join('');
+  const count = shown.length < pushes.recent.length ? `The ${esc(shown.length)} most recent of ${esc(pushes.recent.length)}.` : `All ${esc(pushes.recent.length)}.`;
+  return `<h2>Unreviewed shipping</h2>
+${intro}
+<div class="tiles"><div class="tile"><div class="k">Direct pushes</div><div class="v">${esc(pushes.total)}</div></div></div>
+${chart}
+<table><thead><tr><th scope="col">Repo</th><th scope="col">Direct pushes</th></tr></thead><tbody>${repoRows}</tbody></table>
+<details>
+<summary>Direct pushes</summary>
+<p class="note">${count}</p>
+<table><thead><tr><th scope="col">Committed</th><th scope="col">Repo</th><th scope="col">Commit</th></tr></thead><tbody>${pushRows}</tbody></table>
+</details>`;
 }
 
 function rateCells(r) {
@@ -427,8 +509,10 @@ ${shareChart}
 ${qualitySection(model.quality)}
 <h2>Recent merged PRs</h2>
 <p class="note">${shown.length < prs.length ? `The ${esc(shown.length)} most recent of ${esc(prs.length)}.` : `All ${esc(prs.length)}.`}</p>
-<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
+<table><thead><tr><th scope="col">Merged</th><th scope="col">PR</th><th scope="col">Title</th><th scope="col">Closes</th><th scope="col">Channel</th><th scope="col">PR time</th><th scope="col">Lead time</th><th scope="col">Commits</th><th scope="col">Lines added</th><th scope="col">Lines deleted</th><th scope="col">Files changed</th></tr></thead><tbody>${shown.map(prRow).join('')}</tbody></table>
+${lineCountNote(model.lineCounts, prs.length)}
 <p class="note">${dropped ? `Left out of every number: ${esc(dropped)}.` : 'Nothing was left out.'}</p>
+${pushSection(model.pushes)}
 </main>
 </body>
 </html>
@@ -467,6 +551,12 @@ export function renderMarkdown(model, htmlPath) {
     );
   }
   if (dropped.length) lines.push(`- Left out: ${dropped.map(([why, n]) => `${n} ${why}`).join(', ')}`);
+  if (model.pushes) {
+    const repos = model.pushes.repos.length;
+    lines.push(
+      `- Unreviewed shipping (direct pushes to a default branch, in no PR number): **${model.pushes.total}** commits in ${repos} ${repos === 1 ? 'repo' : 'repos'}`,
+    );
+  }
   const recent = weeks.slice(-8).reverse();
   if (recent.length) {
     lines.push(
