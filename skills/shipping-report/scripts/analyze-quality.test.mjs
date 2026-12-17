@@ -74,3 +74,51 @@ describe('analyze: reverts', () => {
     assert.deepEqual(byNumber(model, 1).revertedBy, ['acme/other#4']);
   });
 });
+
+describe('analyze: follow-ups', () => {
+  it('flags a PR when a fix: PR touching the same files merges 14 days later, not 15', () => {
+    const files = ['src/search.js', 'README.md'];
+    const original = pr('2026-03-03', { number: 1, quality: quality({ files }) });
+    const day14 = pr('2026-03-17', { number: 2, title: 'fix: search crash', quality: quality({ files: ['src/search.js'] }) });
+    const other = pr('2026-03-04', { number: 3, quality: quality({ files }) });
+    const day15 = pr('2026-03-18', { number: 4, title: 'fix(search): empty query', quality: quality({ files: ['src/search.js'] }) });
+    const model = analyze({ config, todayDate: '2026-03-31', prs: [original, day14, other, day15] });
+    assert.deepEqual(byNumber(model, 1).followUps, ['acme/app#2']);
+    assert.deepEqual(byNumber(model, 3).followUps, ['acme/app#2', 'acme/app#4']);
+  });
+
+  it('flags a PR when a fix: PR names an issue the PR closes', () => {
+    const original = pr('2026-03-03', { number: 1, quality: quality({ body: 'Closes #40', files: ['a.js'] }) });
+    const byRef = pr('2026-03-05', { number: 2, title: 'fix: handle the #40 edge case', quality: quality({ files: ['b.js'] }) });
+    const byUrl = pr('2026-03-06', {
+      number: 3,
+      title: 'fix!: redo it',
+      quality: quality({ body: 'See https://github.com/acme/app/issues/40', files: ['c.js'] }),
+    });
+    const model = analyze({ config, todayDate: '2026-03-31', prs: [original, byRef, byUrl] });
+    assert.deepEqual(byNumber(model, 1).followUps, ['acme/app#2', 'acme/app#3']);
+  });
+
+  it('does not flag on unrelated fix: PRs, non-fix PRs, other repos or earlier fixes', () => {
+    const files = ['src/search.js'];
+    const original = pr('2026-03-10', { number: 1, quality: quality({ body: 'Fixes #40', files }) });
+    const unrelated = pr('2026-03-11', { number: 2, title: 'fix: other thing', quality: quality({ body: 'Closes #41', files: ['x.js'] }) });
+    const notFix = pr('2026-03-12', { number: 3, title: 'feat: more search', quality: quality({ body: '#40', files }) });
+    const otherRepo = pr('2026-03-12', { number: 4, repo: 'acme/other', title: 'fix: search', quality: quality({ files }) });
+    const earlier = pr('2026-03-09', { number: 5, title: 'fix: search', quality: quality({ files }) });
+    const prefixOnly = pr('2026-03-13', { number: 6, title: 'fixture cleanup', quality: quality({ files }) });
+    const model = analyze({ config, todayDate: '2026-03-31', prs: [original, unrelated, notFix, otherRepo, earlier, prefixOnly] });
+    assert.deepEqual(byNumber(model, 1).followUps, []);
+  });
+});
+
+describe('analyze: a PR that is both reverted and followed up', () => {
+  it('carries both flags', () => {
+    const original = pr('2026-03-03', { number: 1, quality: quality({ files: ['src/search.js'] }) });
+    const fix = pr('2026-03-04', { number: 2, title: 'fix: search crash', quality: quality({ files: ['src/search.js'] }) });
+    const revert = pr('2026-03-06', { number: 3, title: 'Revert "Add search"', quality: quality({ body: 'Reverts #1' }) });
+    const model = analyze({ config, todayDate: '2026-03-31', prs: [original, fix, revert] });
+    assert.deepEqual(byNumber(model, 1).revertedBy, ['acme/app#3']);
+    assert.deepEqual(byNumber(model, 1).followUps, ['acme/app#2']);
+  });
+});
