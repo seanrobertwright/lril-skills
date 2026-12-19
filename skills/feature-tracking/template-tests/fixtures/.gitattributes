@@ -1,0 +1,2 @@
+# Run files are LF-only bytes; never convert line endings.
+*.jsonl -text
