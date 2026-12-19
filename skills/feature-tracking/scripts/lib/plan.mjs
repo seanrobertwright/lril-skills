@@ -195,12 +195,13 @@ function checkSuccess(id, success, eventIds, problems) {
 }
 
 /**
- * Check a plan object. Returns `{ features, resolve, isKnown }`, or throws an InputError naming
+ * Check a plan object. Returns `{ features, resolve, isKnown, resolveFeature }`, or throws an InputError naming
  * every problem. `features` is `[{ id, description, added, retired, formerly, events, success }]`
  * in plan order, retired features included, where `retired` is a version or null, `formerly`
  * lists former feature ids, `events` lists the event ids and `success` is what `checkSuccess`
  * resolves. `resolve(name)` gives a record name's current full name through the aliases, and
- * `isKnown(name)` says whether that is an event the plan declares.
+ * `isKnown(name)` says whether that is an event the plan declares. `resolveFeature(id)` gives a
+ * feature id's current id through the feature aliases.
  */
 export function validatePlan(raw, file) {
   if (!isPlainObject(raw)) throw planError(file, ['`plan` must be an object of features']);
@@ -255,9 +256,9 @@ export function validatePlan(raw, file) {
       success: checkSuccess(id, success, eventIds, problems),
     });
   }
-  const { resolve, isKnown } = buildNames(features, problems);
+  const { resolve, isKnown, resolveFeature } = buildNames(features, problems);
   if (problems.length > 0) throw planError(file, problems);
-  return { features: features.map(({ eventFormerly, ...f }) => f), resolve, isKnown };
+  return { features: features.map(({ eventFormerly, ...f }) => f), resolve, isKnown, resolveFeature };
 }
 
 /** Load and check the plan module at the absolute path `file`. */

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import { noNotes } from './lib/notes.mjs';
 import { esc, renderHtml, renderMarkdown, safeHref } from './lib/render.mjs';
 import { wilson } from './lib/stats.mjs';
 import { COMPLETION_BAR, REASONS, TIER_BARS, decideVerdict, frequencyMeasure, rateMeasure } from './lib/verdict.mjs';
@@ -80,6 +81,7 @@ function featureOf({
     exposureDays,
     measures,
     verdict: decideVerdict({ tier, eligible, exposureDays, measures }),
+    notes: noNotes(),
   };
 }
 
@@ -102,6 +104,7 @@ function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', 
       devExcluded: 2,
     },
     unknownEvents: [],
+    notes: { file: null, found: false, error: null, app: noNotes(), unmatched: { count: 0, examples: [] }, setAside: { count: 0, examples: [] } },
     people: { active: 9, installs: 11 },
     features,
     retired,
