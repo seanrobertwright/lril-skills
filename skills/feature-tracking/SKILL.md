@@ -250,18 +250,23 @@ valid id or name.
 
 ## setup
 
-Copy the logger into an Electron app, with an empty tracking plan beside it, or upgrade a copy
-that is out of date. Setup never writes until the user agrees.
+Copy the logger into an Electron or Tauri app, with an empty tracking plan beside it, or upgrade
+a copy that is out of date. Setup never writes until the user agrees.
 
 ### 1. Find the app folder
 
-The **app folder** is the folder holding the app's `package.json`, usually the repo root. Use
-the one the user names, or the current project when they name none.
+The **app folder** is the folder holding the app's `package.json` (and, for Tauri, its
+`src-tauri/` folder), usually the repo root. Use the one the user names, or the current project
+when they name none.
 
 The **tracking folder** is where the logger and the plan live: `src/feature-tracking/` inside
 the app folder by default. When the user wants it elsewhere, or an existing copy lives
 elsewhere, pass `--into <folder>`, relative to the app folder. Pass the same `--into` on every
 later run, or setup will look in the default folder and offer a fresh copy there.
+
+For Tauri, the Rust side of the logger goes to `src-tauri/src/feature_tracking/`, because Rust
+modules live in the crate's `src/` folder. That folder is fixed; `--into` moves only the
+TypeScript side.
 
 ### 2. Run the script without consent
 
@@ -275,12 +280,19 @@ This run only reports. The script:
   is empty, absolute or outside the app folder (including through a link), a tracking folder that is a file, or an unknown
   flag stops the run (exit 2) with a message saying what is wrong
 - detects the app's kind. An app is Electron when its `package.json` lists `electron` in
-  `dependencies` or `devDependencies`. Any other project, or a folder with no `package.json`,
-  is refused (exit 2) with a message saying so, and nothing is written. Tauri is not supported
-  yet
-- compares each template file in `templates/core/` and `templates/electron/` with the app's
-  copy at the same path in the tracking folder, by its
-  [template version header](templates/README.md#template-version-header), and lists each as:
+  `dependencies` or `devDependencies`, and Tauri when it has a `src-tauri/` folder holding
+  `tauri.conf.json`, `tauri.conf.json5` or `Tauri.toml`. A project that is both, or neither, is
+  refused (exit 2) with a message saying so, and nothing is written. A `package.json` that lists
+  `@tauri-apps/api` or `@tauri-apps/cli` with no `src-tauri/` config is refused with a message
+  asking for the folder that holds `src-tauri/`. For Tauri, a `src-tauri/src/feature_tracking`
+  that leads outside the app folder through a link is refused too
+- picks the template files: `templates/core/` and `templates/electron/` for Electron;
+  `templates/core/` and `templates/tauri/` for Tauri, plus the Rust files of
+  `templates/tauri-rust/`, which land in `src-tauri/src/feature_tracking/` without the
+  `tauri-rust/` folder name
+- compares each template file with the app's copy where it lands, by its
+  [template version header](templates/README.md#template-version-header), and lists each, by
+  its path in the app folder, as:
   - `new`: no copy yet; setup will copy it
   - `current`: the copy has the template's version; left alone
   - `stale`: the copy has an older version. The line shows both versions and how many lines the
@@ -288,16 +300,17 @@ This run only reports. The script:
     are lost
   - `newer`: the copy has a newer version than the skill's; left alone
   - `unrecognised`: the copy has no header for that file, is not a file, or its path inside the
-    tracking folder passes through a symbolic link or junction; left alone, and nothing is
-    written through the link
+    tracking folder (or the Rust folder) passes through a symbolic link or junction; left alone,
+    and nothing is written through the link
 - lists `plan.ts`, the tracking plan, as `new` (setup will create it with no features), `exists`
   (left alone, whatever it holds) or `unrecognised` (a link or not a file; left alone)
 - prints the list and ends with "Nothing written", or says the copy is up to date
 
 Add `--json` when you need the report model: stdout's first line is then the model as JSON
-(`runtime`, `app`, `folder`, `files` with each `path`, `state`, `from`, `to` and, for a stale
-file, `added` and `removed`, then `plan`, `pending`, `wrote` and `written`), and the summary
-follows it.
+(`runtime`, `app`, `folder`, for Tauri `rustFolder`, `files` with each `path` (its template
+path), `target` (where it lands, relative to the app folder), `state`, `from`, `to` and, for a
+stale file, `added` and `removed`, then `plan`, `pending`, `wrote` and `written`), and the
+summary follows it.
 
 ### 3. Ask, then run with consent
 
@@ -318,16 +331,27 @@ If the user declines, write nothing and say so.
 ### 4. Wire it in
 
 Setup copies files only. Tell the user what is left, following
-[templates/README.md](templates/README.md): call `setupTrackingMain` in the main process,
-`exposeTracking` in the preload script and `startRendererTracking` in the renderer, and set
-`allowImportingTsExtensions` or `rewriteRelativeImportExtensions` in the app's `tsconfig.json`.
+[templates/README.md](templates/README.md), and set `allowImportingTsExtensions` or
+`rewriteRelativeImportExtensions` in the app's `tsconfig.json` either way:
+
+- Electron: call `setupTrackingMain` in the main process, `exposeTracking` in the preload script
+  and `startRendererTracking` in the renderer.
+- Tauri: add the crates under [Tauri wiring](templates/README.md#tauri-wiring) to
+  `src-tauri/Cargo.toml`, declare `mod feature_tracking;` in `src-tauri/src/lib.rs`, call
+  `setup_tracking` in the builder's `setup` hook with the app's trusted origins, register the
+  two commands with `tauri::generate_handler!`, and call `startWebviewTracking` with Tauri's
+  `invoke` in the webview. Rust code can record events with `track` on the managed `Tracking`;
+  those calls are not type-checked against the plan, so the analysis lists their undeclared
+  events as unknown rather than dropping them.
+
 The new plan has no features, so `analyse` refuses it until a feature is added.
 
 ## Logger templates
 
-`templates/` holds the logger an app copies in: the TypeScript `track()` core and the Electron
-main-process writer. [templates/README.md](templates/README.md) describes each file, the
-template version header, and the IPC trust rules.
+`templates/` holds the logger an app copies in: the TypeScript `track()` core, the Electron
+main-process writer, and for Tauri the webview sink and the Rust writer.
+[templates/README.md](templates/README.md) describes each file, the template version header,
+and the IPC trust rules.
 
 `track()` is typed from the tracking plan, so an undeclared event, wrong props, or a retired
 feature fail to compile. A type fixture proves it, outside `npm test`. Run it from the repo root
@@ -339,3 +363,12 @@ npx -p typescript tsc -p skills/feature-tracking/template-tests/types
 
 No output and exit code 0 mean the types hold. See
 [Checking the types](templates/README.md#checking-the-types).
+
+The Rust writer has its own cargo test, also outside `npm test`, covering the same behaviours
+as the Electron writer's tests. Run it from the repo root (it needs a Rust toolchain):
+
+```sh
+cargo test --manifest-path skills/feature-tracking/template-tests/tauri-writer/Cargo.toml
+```
+
+See [Testing the Rust writer](templates/README.md#testing-the-rust-writer).

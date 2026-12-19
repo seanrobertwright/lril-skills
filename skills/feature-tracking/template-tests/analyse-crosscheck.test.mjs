@@ -16,6 +16,10 @@ const APP = 'demo-app';
 const FIXTURE = fileURLToPath(
   new URL('./fixtures/events-2026-12-18-8d41c0de-5b7a-4c1e-9f00-2a6b3c4d5e6f.jsonl', import.meta.url),
 );
+/** Recorded by the cargo test in `tauri-writer/tests/fixture.rs`, which checks it still matches. */
+const TAURI_FIXTURE = fileURLToPath(
+  new URL('./fixtures/events-2026-12-18-5a7e1b2c-3d4f-4a6b-8c9d-0e1f2a3b4c5d.jsonl', import.meta.url),
+);
 
 /** Run analyse with its report window pinned to end on `until`, so the result never depends on today. */
 function analyse(home, until) {
@@ -64,6 +68,26 @@ describe('analyse reads what the logger writes', () => {
       assert.deepEqual(adoption(model, 'export'), { adopters: 2, eligible: 2, rate: 1 });
       assert.deepEqual(adoption(model, 'search'), { adopters: 0, eligible: 2, rate: 0 });
       // Events the plan does not declare are read and listed, not dropped.
+      assert.deepEqual(model.unknownEvents, [
+        { name: 'app.opened', count: 1 },
+        { name: 'nobody.declared-this', count: 1 },
+      ]);
+    });
+  });
+
+  it('reads every record of the run file the Rust (Tauri) writer recorded', () => {
+    withTempDir((home) => {
+      copyFileSync(TAURI_FIXTURE, join(inboxFor(home, APP), basename(TAURI_FIXTURE)));
+
+      const model = analyse(home, '2026-12-18');
+
+      assert.equal(model.inputs.files, 1);
+      assert.deepEqual(readCounts(model), { records: 4, ...NOTHING_DROPPED });
+      assert.deepEqual(model.period, { from: '2026-12-18T14:03:20.001Z', to: '2026-12-18T14:03:26.500Z' });
+      // Two records came from the webview with no user label; the two Rust-side ones carry `sam`.
+      assert.deepEqual(model.people, { active: 2, installs: 1 });
+      assert.deepEqual(adoption(model, 'export'), { adopters: 2, eligible: 2, rate: 1 });
+      assert.deepEqual(adoption(model, 'search'), { adopters: 0, eligible: 2, rate: 0 });
       assert.deepEqual(model.unknownEvents, [
         { name: 'app.opened', count: 1 },
         { name: 'nobody.declared-this', count: 1 },

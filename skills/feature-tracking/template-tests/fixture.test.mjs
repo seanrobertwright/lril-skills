@@ -44,3 +44,28 @@ describe('shared v1 run-file fixture', () => {
     }
   });
 });
+
+/**
+ * The Tauri run-file fixture, recorded by the Rust writer's cargo test
+ * (`tauri-writer/tests/fixture.rs`), which also checks the writer still produces it byte for
+ * byte. `analyse-crosscheck.test.mjs` runs the analyse script over it.
+ */
+describe('Tauri v1 run-file fixture', () => {
+  const run = '5a7e1b2c-3d4f-4a6b-8c9d-0e1f2a3b4c5d';
+  const text = readFileSync(new URL(`./fixtures/events-2026-12-18-${run}.jsonl`, import.meta.url), 'utf8');
+  const records = text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+
+  it('holds only v1 records of one Tauri run, seq counting from 1, ending in a newline', () => {
+    assert.ok(text.endsWith('\n'));
+    assert.ok(records.length > 0);
+    for (const record of records) assert.equal(v1Problem(record), null, JSON.stringify(record));
+    assert.ok(records.every((r) => r.runtime === 'tauri' && r.run === run));
+    assert.deepEqual(records.map((r) => r.seq), records.map((_, i) => i + 1));
+  });
+
+  it('covers an event with no props, a user label, and an undeclared event', () => {
+    assert.ok(records.some((r) => Object.keys(r.props).length === 0));
+    assert.ok(records.some((r) => Object.hasOwn(r, 'user')));
+    assert.ok(records.some((r) => r.name === 'nobody.declared-this'));
+  });
+});

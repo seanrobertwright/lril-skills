@@ -257,8 +257,9 @@ describe('setup: refusals', () => {
       const before = snapshot(app);
       const result = runSetup([app, '--yes']);
       assert.equal(result.status, 2);
-      assert.match(result.stderr, /not an Electron project/);
+      assert.match(result.stderr, /not an Electron or Tauri project/);
       assert.match(result.stderr, /electron/);
+      assert.match(result.stderr, /src-tauri/);
       assert.equal(result.stdout, '');
       assert.deepEqual(snapshot(app), before);
     });
@@ -394,6 +395,210 @@ describe('setup: links never lead a write outside the tracking folder', () => {
       assert.equal(result.status, 2, result.stdout);
       assert.match(result.stderr, /--into must be a folder inside the app folder/);
       assert.deepEqual(listFiles(outside), []);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Tauri
+
+const RUST_FOLDER = path.join('src-tauri', 'src', 'feature_tracking');
+
+/** The TypeScript templates setup copies into a Tauri app's tracking folder: core/ and tauri/. */
+function tauriTemplates(root = TEMPLATES) {
+  return listFiles(root).filter((f) => f.startsWith('core/') || f.startsWith('tauri/'));
+}
+
+/** The Rust templates setup copies into `src-tauri/src/feature_tracking/`, by template path. */
+function rustTemplates(root = TEMPLATES) {
+  return listFiles(root).filter((f) => f.startsWith('tauri-rust/'));
+}
+
+/**
+ * A fake Tauri v2 project: `src-tauri/` with its config file (`config`) and a `src/lib.rs`, and,
+ * unless `pkg` is false, a package.json listing @tauri-apps/api.
+ */
+function fakeTauriApp(dir, { config = 'tauri.conf.json', pkg = true } = {}) {
+  const app = path.join(dir, 'app');
+  fs.mkdirSync(path.join(app, 'src-tauri', 'src'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'src-tauri', config), config.endsWith('.toml') ? 'identifier = "com.example.demo"\n' : '{ "identifier": "com.example.demo" }\n');
+  fs.writeFileSync(path.join(app, 'src-tauri', 'src', 'lib.rs'), 'pub fn run() {}\n');
+  if (pkg) {
+    fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'demo', dependencies: { '@tauri-apps/api': '^2.0.0' } }));
+  }
+  return app;
+}
+
+/** The header a copied file must start with, for template path `file`. */
+function assertHeader(text, file) {
+  const match = HEADER_RE.exec(text.split(/\r?\n/, 1)[0]);
+  assert.ok(match, `${file} keeps its version header`);
+  assert.equal(match[1], file);
+}
+
+describe('setup: a fresh Tauri project', () => {
+  it('copies the core and webview templates to the tracking folder and the Rust templates to src-tauri, with --yes', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model, summary } = splitJsonOutput(result.stdout);
+
+      const folder = path.join(app, DEFAULT_FOLDER);
+      assert.deepEqual(listFiles(folder), [...tauriTemplates(), 'plan.ts'].sort());
+      for (const file of tauriTemplates()) {
+        const copied = fs.readFileSync(path.join(folder, file), 'utf8');
+        assert.equal(copied, fs.readFileSync(path.join(TEMPLATES, file), 'utf8'), `${file} is a byte copy`);
+        assertHeader(copied, file);
+      }
+
+      const rust = path.join(app, RUST_FOLDER);
+      const rustFiles = rustTemplates();
+      assert.ok(rustFiles.includes('tauri-rust/writer.rs') && rustFiles.includes('tauri-rust/mod.rs'));
+      assert.deepEqual(listFiles(rust), rustFiles.map((f) => f.slice('tauri-rust/'.length)).sort());
+      for (const file of rustFiles) {
+        const copied = fs.readFileSync(path.join(rust, file.slice('tauri-rust/'.length)), 'utf8');
+        assert.equal(copied, fs.readFileSync(path.join(TEMPLATES, file), 'utf8'), `${file} is a byte copy`);
+        assertHeader(copied, file);
+      }
+      assert.equal(fs.readFileSync(path.join(app, 'src-tauri', 'src', 'lib.rs'), 'utf8'), 'pub fn run() {}\n');
+
+      assert.equal(model.runtime, 'tauri');
+      assert.deepEqual(model.files.map((f) => f.path).sort(), [...tauriTemplates(), ...rustFiles].sort());
+      assert.equal(fileState(model, 'tauri-rust/writer.rs').target, 'src-tauri/src/feature_tracking/writer.rs');
+      assert.equal(fileState(model, 'tauri/webview.ts').target, 'src/feature-tracking/tauri/webview.ts');
+      for (const f of model.files) assert.equal(f.state, 'new', f.path);
+      assert.equal(model.plan.state, 'new');
+      assert.equal(model.wrote, true);
+      assert.match(summary, /Tauri project/);
+      assert.match(summary, /src-tauri\/src\/feature_tracking\/writer\.rs/);
+      assert.doesNotMatch(summary, /electron\//);
+    });
+  });
+
+  for (const config of ['tauri.conf.json5', 'Tauri.toml']) {
+    it(`detects a src-tauri/${config}, with or without a package.json`, () => {
+      withTempDir((dir) => {
+        const app = fakeTauriApp(dir, { config, pkg: false });
+        const result = runSetup([app, '--json']);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(splitJsonOutput(result.stdout).model.runtime, 'tauri');
+      });
+    });
+  }
+
+  it('writes nothing without --yes, and says what it would copy where', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      const before = snapshot(app);
+      const result = runSetup([app, '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model, summary } = splitJsonOutput(result.stdout);
+      assert.deepEqual(snapshot(app), before);
+      assert.equal(model.wrote, false);
+      assert.match(summary, /Nothing written/);
+      assert.match(summary, /Rust folder: src-tauri\/src\/feature_tracking/);
+    });
+  });
+
+  it('keeps the Rust templates in src-tauri when --into moves the tracking folder', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      assert.equal(runSetup([app, '--into', 'lib/tracking', '--yes']).status, 0);
+      assert.ok(fs.existsSync(path.join(app, 'lib', 'tracking', 'tauri', 'webview.ts')));
+      assert.ok(fs.existsSync(path.join(app, RUST_FOLDER, 'writer.rs')));
+    });
+  });
+
+  it('reports an up-to-date copy and writes nothing', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      assert.equal(runSetup([app, '--yes']).status, 0);
+      const before = snapshot(app);
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model, summary } = splitJsonOutput(result.stdout);
+      for (const f of model.files) assert.equal(f.state, 'current', f.path);
+      assert.match(summary, /up to date/i);
+      assert.deepEqual(snapshot(app), before);
+    });
+  });
+
+  it('reports a stale Rust copy, and upgrades it only with --yes', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      assert.equal(runSetup([app, '--yes']).status, 0);
+      const writer = path.join(app, RUST_FOLDER, 'writer.rs');
+      // The app's v1 copy carries a line of its own; the skill's templates raise writer.rs to v2.
+      const template = fs.readFileSync(writer, 'utf8');
+      fs.writeFileSync(writer, template.replace('pub const SENT_FOLDER', '// an old line\npub const SENT_FOLDER'));
+      const templates = path.join(dir, 'templates');
+      fs.cpSync(TEMPLATES, templates, { recursive: true });
+      const raised = path.join(templates, 'tauri-rust', 'writer.rs');
+      fs.writeFileSync(raised, fs.readFileSync(raised, 'utf8').replace(/ v1(\r?\n)/, ' v2$1'));
+
+      const report = runSetup([app, '--json'], { templates });
+      assert.equal(report.status, 0, report.stderr);
+      const stale = fileState(splitJsonOutput(report.stdout).model, 'tauri-rust/writer.rs');
+      assert.deepEqual({ state: stale.state, from: stale.from, to: stale.to, added: stale.added, removed: stale.removed }, { state: 'stale', from: 1, to: 2, added: 1, removed: 2 });
+      assert.match(fs.readFileSync(writer, 'utf8'), /an old line/);
+
+      assert.equal(runSetup([app, '--yes'], { templates }).status, 0);
+      assert.equal(fs.readFileSync(writer, 'utf8'), fs.readFileSync(raised, 'utf8'));
+    });
+  });
+});
+
+describe('setup: Tauri refusals and links', () => {
+  it('refuses a package.json listing @tauri-apps/api when there is no src-tauri config', () => {
+    withTempDir((dir) => {
+      const app = path.join(dir, 'app');
+      fs.mkdirSync(app);
+      fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ dependencies: { '@tauri-apps/api': '^2.0.0' } }));
+      const before = snapshot(app);
+      const result = runSetup([app, '--yes']);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /src-tauri/);
+      assert.deepEqual(snapshot(app), before);
+    });
+  });
+
+  it('refuses a project that looks like both Electron and Tauri', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ devDependencies: { electron: '^33.0.0' } }));
+      const result = runSetup([app, '--yes']);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /more than one kind of app \(Electron, Tauri\)/);
+    });
+  });
+
+  it('refuses a Rust folder that leads outside the app through a link, and writes nothing', (t) => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      const outside = path.join(dir, 'outside');
+      fs.mkdirSync(outside);
+      if (!tryLink(outside, path.join(app, RUST_FOLDER), 'dir')) return t.skip('this OS refused to create a folder link');
+      const result = runSetup([app, '--yes']);
+      assert.equal(result.status, 2, result.stdout);
+      assert.match(result.stderr, /src-tauri.*outside the app folder/);
+      assert.deepEqual(listFiles(outside), []);
+      assert.ok(!fs.existsSync(path.join(app, DEFAULT_FOLDER)));
+    });
+  });
+
+  it('leaves a dangling link at a Rust target alone, and creates nothing where it points', (t) => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      const outside = path.join(dir, 'outside');
+      fs.mkdirSync(path.join(app, RUST_FOLDER), { recursive: true });
+      fs.mkdirSync(outside);
+      const pointsAt = path.join(outside, 'writer.rs');
+      if (!tryLink(pointsAt, path.join(app, RUST_FOLDER, 'writer.rs'), 'file')) return t.skip('this OS refused to create a file link');
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(fileState(splitJsonOutput(result.stdout).model, 'tauri-rust/writer.rs').state, 'unrecognised');
+      assert.ok(!fs.existsSync(pointsAt));
     });
   });
 });

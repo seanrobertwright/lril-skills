@@ -14,11 +14,16 @@
  * - `unrecognised`: the copy has no header for this path, is not a file, or the path to it
  *   (from the tracking folder down) passes through a symbolic link or junction; left alone
  *
- * Only the template paths and the plan file are ever written. Any other file in the tracking
- * folder is never read or written. Writes never follow a link out of the tracking folder: a path
- * through a link is never written, a new file is created exclusively (`wx`), a stale file is
+ * Template files are copied in groups. Each group names template folders and the destination
+ * folder (its root) they are copied into: the tracking folder for the TypeScript templates and,
+ * for Tauri, `src-tauri/src/feature_tracking/` for the Rust templates, where the files land
+ * without their template folder's name (`tauri-rust/writer.rs` becomes `writer.rs`).
+ *
+ * Only the template paths and the plan file are ever written. Any other file in a destination
+ * folder is never read or written. Writes never follow a link out of a destination folder: a
+ * path through a link is never written, a new file is created exclusively (`wx`), a stale file is
  * replaced by renaming a temporary file from the same folder over it, and the real path of each
- * target's folder is checked to lie inside the real tracking folder just before writing.
+ * target's folder is checked to lie inside its real destination folder just before writing.
  */
 
 import crypto from 'node:crypto';
@@ -107,14 +112,14 @@ function lstatOrNull(target) {
 }
 
 /**
- * What is at `target`, checked with `lstat` on every path part from `trackingFolder` down:
+ * What is at `target`, checked with `lstat` on every path part from `root` down:
  * `{ kind: 'missing' }`, `{ kind: 'link' }` when any part is a symbolic link or junction,
  * `{ kind: 'other' }` when the target or a parent part is not a file or folder as expected, or
  * `{ kind: 'file' }`.
  */
-function inspectTarget(trackingFolder, target) {
-  const parts = path.relative(trackingFolder, target).split(path.sep);
-  let current = trackingFolder;
+function inspectTarget(root, target) {
+  const parts = path.relative(root, target).split(path.sep);
+  let current = root;
   for (let i = 0; i < parts.length; i += 1) {
     current = path.join(current, parts[i]);
     const stat = lstatOrNull(current);
@@ -126,16 +131,20 @@ function inspectTarget(trackingFolder, target) {
   return { kind: 'file' };
 }
 
-/** The state of one template file against the app's copy, with what an upgrade would change. */
-function compareFile(templatesRoot, trackingFolder, file) {
+/**
+ * The state of one template file against the app's copy at `root` joined with `file` (less the
+ * `strip` folder prefix), with what an upgrade would change.
+ */
+function compareFile(templatesRoot, root, strip, file) {
   const templateText = fs.readFileSync(path.join(templatesRoot, file), 'utf8');
   const template = readHeader(templateText);
   if (template === null || template.path !== file) {
     throw new Error(`template ${file} does not start with its version header`);
   }
-  const target = path.join(trackingFolder, ...file.split('/'));
-  const base = { path: file, target, to: template.version, templateText };
-  const found = inspectTarget(trackingFolder, target);
+  const rel = strip ? file.slice(strip.length + 1) : file;
+  const target = path.join(root, ...rel.split('/'));
+  const base = { path: file, root, target, to: template.version, templateText };
+  const found = inspectTarget(root, target);
   if (found.kind === 'missing') return { ...base, state: 'new', from: null };
   if (found.kind === 'link') return { ...base, state: 'unrecognised', from: null, reason: 'a symbolic link or junction is on its path' };
   if (found.kind === 'other') return { ...base, state: 'unrecognised', from: null, reason: 'not a file' };
@@ -150,25 +159,39 @@ function compareFile(templatesRoot, trackingFolder, file) {
 }
 
 /**
- * What setup would do: `{ trackingFolder, files, plan }`. `files` holds one entry per template
- * file of `folders` (see the file states above); `plan` is `{ path, target, state }` with state
- * `new`, `exists` (any file, left alone) or `unrecognised` (a link or not a file, left alone).
+ * What setup would do: `{ trackingFolder, files, plan }`. `groups` is a list of
+ * `{ folders, into, strip }`: the template folders whose files are copied into the destination
+ * folder `into`, with the template folder `strip` (when given) left off their paths. `files`
+ * holds one entry per template file (see the file states above), with its destination `root` and
+ * `target`; `plan` is `{ path, target, state }` in the tracking folder with state `new`, `exists`
+ * (any file, left alone) or `unrecognised` (a link or not a file, left alone).
  */
-export function planCopy(templatesRoot, folders, trackingFolder) {
-  const files = listTemplates(templatesRoot, folders).map((file) => compareFile(templatesRoot, trackingFolder, file));
+export function planCopy(templatesRoot, groups, trackingFolder) {
+  const files = groups.flatMap(({ folders, into, strip = null }) =>
+    listTemplates(templatesRoot, folders).map((file) => compareFile(templatesRoot, into, strip, file)),
+  );
   const planTarget = path.join(trackingFolder, PLAN_FILE);
   const found = inspectTarget(trackingFolder, planTarget).kind;
   const state = found === 'missing' ? 'new' : found === 'file' ? 'exists' : 'unrecognised';
   return { trackingFolder, files, plan: { path: PLAN_FILE, target: planTarget, state } };
 }
 
-/** Create the target's folder and check its real path lies inside the real tracking folder. */
-function prepareFolder(realTracking, target) {
+/** Create the target's folder and check its real path lies inside the real destination folder. */
+function prepareFolder(realRoot, target) {
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
-  if (!isInside(realTracking, fs.realpathSync(dir))) {
-    throw new Error(`refusing to write ${target}: its folder resolves outside the tracking folder`);
+  if (!isInside(realRoot, fs.realpathSync(dir))) {
+    throw new Error(`refusing to write ${target}: its folder resolves outside its destination folder`);
   }
+}
+
+/** The real path of destination folder `root`, made if missing. */
+function realRootOf(roots, root) {
+  if (!roots.has(root)) {
+    fs.mkdirSync(root, { recursive: true });
+    roots.set(root, fs.realpathSync(root));
+  }
+  return roots.get(root);
 }
 
 /** Replace `target` by writing a temporary file beside it and renaming it over the target. */
@@ -185,18 +208,17 @@ function replaceFile(target, text) {
 
 /** Write what `planCopy` decided: new and stale template files, and the plan when it is new. */
 export function applyCopy({ trackingFolder, files, plan }) {
-  fs.mkdirSync(trackingFolder, { recursive: true });
-  const realTracking = fs.realpathSync(trackingFolder);
+  const roots = new Map();
   const written = [];
   for (const file of files) {
     if (file.state !== 'new' && file.state !== 'stale') continue;
-    prepareFolder(realTracking, file.target);
+    prepareFolder(realRootOf(roots, file.root), file.target);
     if (file.state === 'new') fs.writeFileSync(file.target, file.templateText, { flag: 'wx' });
     else replaceFile(file.target, file.templateText);
     written.push(file.path);
   }
   if (plan.state === 'new') {
-    prepareFolder(realTracking, plan.target);
+    prepareFolder(realRootOf(roots, trackingFolder), plan.target);
     fs.writeFileSync(plan.target, EMPTY_PLAN, { flag: 'wx' });
     written.push(plan.path);
   }
