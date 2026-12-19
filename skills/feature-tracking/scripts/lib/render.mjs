@@ -2,7 +2,8 @@
  * The renderer: report model to a self-contained HTML report (no external assets, no
  * JavaScript) and to a short Markdown summary for chat. Each feature row shows its measures,
  * counts first, and a verdict pill (solid when firm, dashed and "Leaning ..." when leaning) with
- * its reasons.
+ * its reasons. Retired features follow the table in a "Retired" list with their last measured
+ * numbers and no verdict.
  *
  * Feature ids, event names and descriptions come from the plan and the records, so every value
  * passes through esc(), every link through safeHref(), and the page carries a CSP that allows
@@ -160,6 +161,31 @@ ${verdictCell(f)}
 </tr>`;
 }
 
+/** One retired feature: its id, description, retirement version and last measured numbers. */
+function retiredItem(f) {
+  const { adoption, retention, frequency, completion } = f.measures;
+  const parts = [
+    `Retired in ${f.retired}, added in ${f.added}.`,
+    `Adoption: ${adoptionText(adoption)}.`,
+    `Retention: ${retention.rate === null ? 'no adopters' : `${retention.retained} of ${retention.adopters} (${percent(retention.rate)})`}.`,
+    `Frequency: ${frequency.value === null ? 'no adopters' : `${decimal(frequency.value)} uses per active week`}.`,
+  ];
+  if (completion.starts !== null) {
+    parts.push(`Completion: ${completion.rate === null ? 'no starts' : `${completion.finishes} of ${completion.starts} (${percent(completion.rate)})`}.`);
+  }
+  return `<li><span class="id">${esc(f.id)}</span> ${esc(f.description)}<span class="events">${esc(parts.join(' '))}</span></li>`;
+}
+
+function retiredSection(retired) {
+  if (retired.length === 0) return '';
+  return `<h2 id="retired">Retired</h2>
+<p class="meta">Retired features have no verdict. Their numbers count only records from versions before they were retired.</p>
+<ul>
+${retired.map(retiredItem).join('\n')}
+</ul>
+`;
+}
+
 /** The whole report page. */
 export function renderHtml(model) {
   const styleHash = crypto.createHash('sha256').update(STYLE).digest('base64');
@@ -191,7 +217,7 @@ export function renderHtml(model) {
 ${rows}
 </tbody>
 </table>
-<h2 id="data-notes">Data notes</h2>
+${retiredSection(model.retired)}<h2 id="data-notes">Data notes</h2>
 <ul>
 <li>Inbox read: <span class="id">${esc(inputs.folder)}</span></li>
 <li>Run files read: ${esc(inputs.files)}</li>
@@ -228,6 +254,7 @@ export function renderMarkdown(model, htmlPath) {
       ),
     );
   }
+  if (model.retired.length > 0) lines.push('', `Retired: ${model.retired.map((f) => code(f.id)).join(', ')}.`);
   if (inputs.skippedLines > 0) lines.push('', `${count(inputs.skippedLines, 'line')} skipped as not v1 records.`);
   lines.push('', `Report: ${htmlPath}`);
   return lines.join('\n');
