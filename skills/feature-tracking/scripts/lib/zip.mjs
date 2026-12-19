@@ -3,6 +3,14 @@
  * are stored or deflated, with no encryption and no zip64. The archive is read from memory and
  * nothing is written to disk, so entry names are only ever labels.
  *
+ * Guards against hostile archives:
+ * - Before anything is inflated, every entry's local header and data must lie inside the archive
+ *   and before the central directory, and no two entries' ranges may overlap or repeat.
+ * - Before anything is inflated, the declared sizes of the kept entries must fit within
+ *   MAX_ENTRY_BYTES each, MAX_ARCHIVE_BYTES together, and what is left of the caller's budget.
+ * - Each entry is inflated to at most its declared size, must come out exactly that size and
+ *   must match its checksum; its bytes are then charged to the budget.
+ *
  * Every check that fails throws a ZipError saying what is wrong, so the caller can report the
  * archive by name and move on.
  */
@@ -19,8 +27,19 @@ const CENTRAL_SIZE = 46;
 const LOCAL_SIZE = 30;
 const MAX_COMMENT = 0xffff;
 
-/** The largest entry, unpacked, the reader will inflate: a guard against zip bombs. */
-export const MAX_ENTRY_BYTES = 512 * 1024 * 1024;
+/** The largest single entry, unpacked, the reader will inflate. */
+export const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+
+/** The most one archive may unpack to, all its kept entries together. */
+export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
+
+/** The most a whole inbox run may unpack from zips, when the caller makes no budget of its own. */
+export const MAX_RUN_BYTES = 512 * 1024 * 1024;
+
+/** A budget of unpacked bytes, shared by every readZip call it is passed to. */
+export function createBudget(bytes = MAX_RUN_BYTES) {
+  return { remaining: bytes };
+}
 
 function findEnd(buf) {
   const lowest = Math.max(0, buf.length - END_SIZE - MAX_COMMENT);
@@ -30,7 +49,15 @@ function findEnd(buf) {
   throw new ZipError('not a zip archive (no end-of-archive record)');
 }
 
-/** The central directory: one `{ name, flags, method, crc, packedSize, size, localOffset }` per entry. */
+function label(entry) {
+  return `entry ${JSON.stringify(entry.name)}`;
+}
+
+/**
+ * The central directory: one `{ name, flags, method, crc, packedSize, size, localOffset,
+ * dataStart }` per entry, with every entry's local range checked to lie inside the archive and
+ * to overlap no other.
+ */
 function centralDirectory(buf) {
   const end = findEnd(buf);
   const total = buf.readUInt16LE(end + 10);
@@ -62,21 +89,28 @@ function centralDirectory(buf) {
     });
     p += CENTRAL_SIZE + nameLength + extraLength + commentLength;
   }
+
+  for (const entry of entries) {
+    const at = entry.localOffset;
+    if (at + LOCAL_SIZE > offset || buf.readUInt32LE(at) !== LOCAL_SIG) {
+      throw new ZipError(`${label(entry)} has no local header`);
+    }
+    entry.dataStart = at + LOCAL_SIZE + buf.readUInt16LE(at + 26) + buf.readUInt16LE(at + 28);
+    if (entry.dataStart + entry.packedSize > offset) throw new ZipError(`${label(entry)} is cut short`);
+  }
+  const ranges = [...entries].sort((a, b) => a.localOffset - b.localOffset);
+  for (let i = 1; i < ranges.length; i += 1) {
+    const before = ranges[i - 1];
+    if (ranges[i].localOffset < before.dataStart + before.packedSize) {
+      throw new ZipError(`${label(ranges[i])} overlaps ${label(before)}`);
+    }
+  }
   return entries;
 }
 
 function unpack(buf, entry) {
-  const label = `entry ${JSON.stringify(entry.name)}`;
-  if (entry.flags & 0x1) throw new ZipError(`${label} is encrypted`);
-  const at = entry.localOffset;
-  if (at + LOCAL_SIZE > buf.length || buf.readUInt32LE(at) !== LOCAL_SIG) {
-    throw new ZipError(`${label} has no local header`);
-  }
-  const start = at + LOCAL_SIZE + buf.readUInt16LE(at + 26) + buf.readUInt16LE(at + 28);
-  if (start + entry.packedSize > buf.length) throw new ZipError(`${label} is cut short`);
-  const packed = buf.subarray(start, start + entry.packedSize);
-  if (entry.size > MAX_ENTRY_BYTES) throw new ZipError(`${label} is larger than ${MAX_ENTRY_BYTES} bytes`);
-
+  if (entry.flags & 0x1) throw new ZipError(`${label(entry)} is encrypted`);
+  const packed = buf.subarray(entry.dataStart, entry.dataStart + entry.packedSize);
   let data;
   if (entry.method === 0) {
     data = packed;
@@ -84,24 +118,41 @@ function unpack(buf, entry) {
     try {
       data = zlib.inflateRawSync(packed, { maxOutputLength: Math.max(1, entry.size) });
     } catch (err) {
-      throw new ZipError(`${label} does not inflate: ${err.message}`);
+      throw new ZipError(`${label(entry)} does not inflate to its declared size: ${err.message}`);
     }
   } else {
-    throw new ZipError(`${label} uses compression method ${entry.method}, which is not supported`);
+    throw new ZipError(`${label(entry)} uses compression method ${entry.method}, which is not supported`);
   }
-  if (data.length !== entry.size) throw new ZipError(`${label} is not the size its header gives`);
-  if (zlib.crc32(data) >>> 0 !== entry.crc) throw new ZipError(`${label} fails its checksum`);
+  if (data.length !== entry.size) throw new ZipError(`${label(entry)} is not the size its header gives`);
+  if (zlib.crc32(data) >>> 0 !== entry.crc) throw new ZipError(`${label(entry)} fails its checksum`);
   return data;
 }
 
 /**
- * The files in a zip archive held in `buf` whose names pass `keep`, as `[{ name, data }]` in
- * name order. Directory entries are left out. Throws a ZipError if the archive, or any kept
- * entry, cannot be read.
+ * The files in a zip archive held in `buf` whose names pass `keep`, yielded one at a time as
+ * `{ name, data }` in name order; directory entries are left out. Each entry is inflated only
+ * when the caller asks for it, and its size is taken from `budget`. Throws a ZipError if the
+ * archive, any kept entry, or the budget fails a check; the caller should then discard what it
+ * took from this archive.
  */
-export function readZip(buf, keep = () => true) {
-  return centralDirectory(buf)
+export function* readZip(buf, keep = () => true, budget = createBudget()) {
+  const kept = centralDirectory(buf)
     .filter((entry) => !entry.name.endsWith('/') && keep(entry.name))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    .map((entry) => ({ name: entry.name, data: unpack(buf, entry) }));
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  let declared = 0;
+  for (const entry of kept) {
+    if (entry.size > MAX_ENTRY_BYTES) throw new ZipError(`${label(entry)} is larger than ${MAX_ENTRY_BYTES} bytes`);
+    declared += entry.size;
+  }
+  if (declared > MAX_ARCHIVE_BYTES) throw new ZipError(`the archive unpacks to more than ${MAX_ARCHIVE_BYTES} bytes`);
+  if (declared > budget.remaining) {
+    throw new ZipError(`the archive would pass this run's budget of unpacked zip bytes (${budget.remaining} left)`);
+  }
+
+  for (const entry of kept) {
+    const data = unpack(buf, entry);
+    budget.remaining -= data.length;
+    yield { name: entry.name, data };
+  }
 }

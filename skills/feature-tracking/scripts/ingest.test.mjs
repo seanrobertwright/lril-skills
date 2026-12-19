@@ -123,6 +123,29 @@ describe('ingestion: reading the inbox', () => {
       assert.equal(model.inputs.records, 0);
     });
   });
+
+  it('uses none of a zip whose later entry fails, and still reads the rest of the inbox', () => {
+    withTempDir((home) => {
+      const inbox = inboxFor(home, APP);
+      writeZip(path.join(inbox, 'half.zip'), [
+        { name: 'a.jsonl', content: jsonl(run('a', 'r1', ['export.started'])), method: 0 },
+        { name: 'b.jsonl', content: jsonl(run('b', 'r2', ['search.run'])), method: 0 },
+      ]);
+      const file = path.join(inbox, 'half.zip');
+      const buf = fs.readFileSync(file);
+      buf[buf.indexOf(Buffer.from('b.jsonl')) + 'b.jsonl'.length + 2] ^= 0xff;
+      fs.writeFileSync(file, buf);
+      writeRunFile(inbox, 'loose.jsonl', run('c', 'r3', ['share.copied']));
+
+      const { model } = analyseJson(home);
+
+      assert.deepEqual(model.inputs.unreadable.map((u) => u.file), ['half.zip']);
+      assert.equal(model.inputs.zips, 0);
+      assert.equal(model.inputs.files, 1);
+      assert.equal(model.inputs.records, 1);
+      assert.deepEqual(adoption(model, 'share'), { adopters: 1, eligible: 1, rate: 1 });
+    });
+  });
 });
 
 describe('ingestion: duplicates and conflicts', () => {

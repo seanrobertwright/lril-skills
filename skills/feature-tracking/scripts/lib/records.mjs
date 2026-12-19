@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseTimestamp } from './dates.mjs';
-import { ZipError, readZip } from './zip.mjs';
+import { ZipError, createBudget, readZip } from './zip.mjs';
 
 /** The newest record schema version this analysis reads. */
 export const KNOWN_VERSION = 1;
@@ -102,8 +102,9 @@ function inboxFiles(folder, rel = '') {
 
 /**
  * Read every `.jsonl` run file under `folder` at any depth, and every one inside each `.zip`
- * export there, in name order. A zip that cannot be read is listed in `unreadable` with the
- * reason, none of its records are used, and the rest of the inbox is still read.
+ * export there, in name order. A zip that cannot be read, or that would pass the run's budget of
+ * unpacked zip bytes (zip.mjs MAX_RUN_BYTES), is listed in `unreadable` with the reason, none of
+ * its records are used, and the rest of the inbox is still read.
  *
  * Returns `{ files, zips, records, skippedLines, newerSchema: { records, versions },
  * duplicates, conflicts: { count, examples }, unreadable: [{ file, reason }] }`, where `files`
@@ -122,11 +123,19 @@ export function readInbox(folder) {
   let newerRecords = 0;
   let duplicates = 0;
 
-  function readText(text, source) {
-    files += 1;
+  /** Parse a run file's text into `[{ parsed, line, source }]`, one per non-blank line. */
+  function parseText(text, source) {
+    const out = [];
     for (const line of text.split(/\r?\n/)) {
-      if (line.trim() === '') continue;
-      const parsed = parseLine(line);
+      if (line.trim() !== '') out.push({ parsed: parseLine(line), line, source });
+    }
+    return out;
+  }
+
+  /** Count one run file's parsed lines and keep each key's first record. */
+  function take(lines) {
+    files += 1;
+    for (const { parsed, line, source } of lines) {
       if (parsed === null) {
         skippedLines += 1;
       } else if (parsed.newerVersion !== undefined) {
@@ -152,6 +161,7 @@ export function readInbox(folder) {
     }
   }
 
+  const budget = createBudget();
   for (const rel of inboxFiles(folder)) {
     let bytes;
     try {
@@ -161,19 +171,23 @@ export function readInbox(folder) {
       continue;
     }
     if (isRunFile(rel)) {
-      readText(bytes.toString('utf8'), rel);
+      take(parseText(bytes.toString('utf8'), rel));
       continue;
     }
-    let entries;
+    // A zip's run files are parsed one entry at a time but only taken once the whole archive
+    // has read cleanly, so a zip that fails part-way contributes nothing.
+    const staged = [];
     try {
-      entries = readZip(bytes, isRunFile);
+      for (const entry of readZip(bytes, isRunFile, budget)) {
+        staged.push(parseText(entry.data.toString('utf8'), `${rel}:${entry.name}`));
+      }
     } catch (err) {
       if (!(err instanceof ZipError)) throw err;
       unreadable.push({ file: rel, reason: err.message });
       continue;
     }
     zips += 1;
-    for (const entry of entries) readText(entry.data.toString('utf8'), `${rel}:${entry.name}`);
+    for (const lines of staged) take(lines);
   }
 
   return {

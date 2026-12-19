@@ -46,7 +46,9 @@ The script:
   stops the run (exit 2) with every problem listed
 - reads every `.jsonl` file and every `.zip` export at any depth under the inbox,
   `~/.feature-tracking/<app id>/inbox/` by default, so exports can be dropped in as they arrive.
-  Each line is one record. A zip it cannot read is named in the data notes, and the rest is read
+  Each line is one record. A zip it cannot read, or one that would unpack past the size limits
+  (512 MiB per zip, and 512 MiB from all zips in one run), is named in the data notes, none of
+  its records are used, and the rest is read
 - skips and counts a line that does not parse or is not a valid v1 record, such as a half-written
   last line after a crash, and sets aside and counts a record whose `v` is newer than 1
 - keeps one record per (`install`, `run`, `seq`), the first read, so the same export dropped twice
