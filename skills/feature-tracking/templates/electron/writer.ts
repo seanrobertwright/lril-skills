@@ -1,4 +1,4 @@
-// feature-tracking template: electron/writer.ts v1
+// feature-tracking template: electron/writer.ts v2
 /**
  * The Electron main-process writer: the only process that writes run files. It implements the
  * `Sink` interface, so the core can also write to it directly from the main process.
@@ -15,11 +15,28 @@
  * - `currentFile()` is the part being written. Every other run file in the folder is finished.
  * - `markSent` moves a finished file into `sent/`. It looks the batch up by `id` among the files
  *   `finished()` lists and never uses the batch's `file` path, so it can move only a finished run
- *   file in the log folder. Nothing is ever deleted.
+ *   file in the log folder. It never replaces a file already in `sent/`, even one that appears
+ *   there while it works. Nothing is ever deleted.
  * - `export()` zips every run file, in the folder and in `sent/`, including the current one so far.
+ * - Links are never followed: a symbolic link or junction named like a run file is not a run file
+ *   (it is not listed, moved or exported), the current file is never written through a link, and
+ *   a `sent` that is a link (or not a folder) is refused.
  */
 
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  copyFileSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
+import type { Stats } from 'node:fs';
 import { join } from 'node:path';
 
 import { utcDate } from '../core/clock.ts';
@@ -52,11 +69,58 @@ export interface RunWriter extends Sink {
   close(): void;
 }
 
+/** `lstat` of `path` (never following a link), or null when nothing is there. */
+function lstatOrNull(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** The run files directly in `folder`, sorted: regular files only, never a link. */
 function runFiles(folder: string): string[] {
-  if (!existsSync(folder)) return [];
-  return readdirSync(folder)
-    .filter((name) => RUN_FILE_RE.test(name) && statSync(join(folder, name)).isFile())
+  if (lstatOrNull(folder) === null) return [];
+  return readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => RUN_FILE_RE.test(entry.name) && entry.isFile())
+    .map((entry) => entry.name)
     .sort();
+}
+
+/** The `sent/` folder of `dir`, or null when missing; throws when it is a link or not a folder. */
+function sentFolder(dir: string): string | null {
+  const sent = join(dir, SENT_FOLDER);
+  const stat = lstatOrNull(sent);
+  if (stat === null) return null;
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`feature-tracking: ${sent} is a link or not a folder; refusing to use it`);
+  }
+  return sent;
+}
+
+const isTaken = (error: unknown) => (error as { code?: string }).code === 'EEXIST';
+
+/**
+ * Moves `from` to `to` without ever replacing what is at `to`: a hard link made at `to` (which
+ * fails when anything, even a dangling link, is there) and then the old name removed, or, where
+ * the file system has no hard links, an exclusive copy and then the old name removed. Returns
+ * false, changing nothing, when something was already at `to`.
+ */
+function moveNoReplace(from: string, to: string): boolean {
+  try {
+    linkSync(from, to);
+  } catch (error) {
+    if (isTaken(error)) return false;
+    try {
+      copyFileSync(from, to, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if (isTaken(copyError)) return false;
+      throw copyError;
+    }
+  }
+  unlinkSync(from);
+  return true;
 }
 
 export function createRunWriter(options: RunWriterOptions): RunWriter {
@@ -81,7 +145,9 @@ export function createRunWriter(options: RunWriterOptions): RunWriter {
     if (fd === null) {
       mkdirSync(dir, { recursive: true });
       const path = currentFile();
-      size = existsSync(path) ? statSync(path).size : 0;
+      const stat = lstatOrNull(path);
+      if (stat?.isSymbolicLink()) throw new Error(`feature-tracking: ${path} is a link; refusing to write through it`);
+      size = stat === null ? 0 : stat.size;
       fd = openSync(path, 'a');
     }
     return fd;
@@ -116,18 +182,24 @@ export function createRunWriter(options: RunWriterOptions): RunWriter {
     const id: unknown = batch?.id;
     const match = (await finished()).find((b) => b.id === id);
     if (!match) throw new Error(`feature-tracking: not a finished run file: ${JSON.stringify(id)}`);
-    const sent = join(dir, SENT_FOLDER);
-    mkdirSync(sent, { recursive: true });
+    let sent = sentFolder(dir);
+    if (sent === null) {
+      sent = join(dir, SENT_FOLDER);
+      mkdirSync(sent);
+    }
     const target = join(sent, match.id);
-    if (existsSync(target)) throw new Error(`feature-tracking: ${match.id} is already in sent/`);
-    renameSync(match.file, target);
+    if (lstatOrNull(target) !== null || !moveNoReplace(match.file, target)) {
+      throw new Error(`feature-tracking: ${match.id} is already in sent/`);
+    }
   }
 
   async function exportZip(): Promise<Uint8Array> {
     const entries: ZipEntry[] = [];
     for (const name of runFiles(dir)) entries.push({ name, data: readFileSync(join(dir, name)) });
-    const sent = join(dir, SENT_FOLDER);
-    for (const name of runFiles(sent)) entries.push({ name: `${SENT_FOLDER}/${name}`, data: readFileSync(join(sent, name)) });
+    const sent = sentFolder(dir);
+    if (sent !== null) {
+      for (const name of runFiles(sent)) entries.push({ name: `${SENT_FOLDER}/${name}`, data: readFileSync(join(sent, name)) });
+    }
     return zip(entries);
   }
 

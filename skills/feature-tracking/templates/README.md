@@ -73,7 +73,10 @@ file.
 
 The Rust templates target Tauri v2. Add the crates they use to `src-tauri/Cargo.toml` (most
 Tauri apps already have `serde` and `serde_json`). `serde` and `serde_json` are the versions the
-cargo test is pinned to; later 1.x versions work too:
+cargo test is pinned to. `uuid` is used only by `commands.rs`, which the cargo test does not
+build; 1.29.3 is the version it was type-checked with (see
+[Testing the Rust writer](#testing-the-rust-writer)). Later 1.x versions of all three should
+work:
 
 ```toml
 [dependencies]
@@ -149,7 +152,29 @@ page unless its origin equals one of `trusted_origins` exactly, never by prefix.
 only: one with a path other than `/`, a query, a hash or user info is refused at start. A
 production build's pages load from `tauri://localhost` on macOS and Linux and from
 `http://tauri.localhost` on Windows; list the dev server's origin too for development builds.
-Tauri's capabilities still decide which windows may call app commands at all.
+
+A Tauri command sees only the calling webview's URL, the top-level page, not the frame inside it
+that made the call. Electron's check reads the calling frame's own URL, so it can refuse an
+`<iframe>`; the Tauri check cannot. Any frame inside a trusted page can call the two commands,
+so do not load untrusted content in frames of the app's own pages.
+
+Pages from a remote (non-local) origin cannot call app commands at all unless a capability
+grants them with `remote`. Without an app manifest, Tauri lets every local window of the app call
+every command registered with `generate_handler!`. To limit which windows may call these two, list them in `src-tauri/build.rs`
+with `tauri_build::AppManifest::commands`, which generates an `allow-` and a `deny-` permission
+for each, and grant the `allow-` permissions in a capability file to the windows that track:
+
+```rust
+fn main() {
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&["feature_tracking_session", "feature_tracking_append"]),
+    ))
+    .expect("failed to run tauri-build");
+}
+```
+
+Once an app manifest lists commands, an app command it leaves out is no longer callable from the
+webview, so list every app command the app registers.
 
 As in Electron, every record from the webview must parse as a v1 record within `RECORD_LIMITS`
 (`tauri-rust/record.rs` holds the same limits, counted in UTF-16 code units as JavaScript
@@ -215,8 +240,8 @@ cargo test --manifest-path skills/feature-tracking/template-tests/tauri-writer/C
 ```
 
 `commands.rs` needs the `tauri` crate, so the cargo test leaves it out. It was type-checked
-against `tauri` 2.13.1 when written; building a Tauri app with it, as in
-[Tauri wiring](#tauri-wiring), checks it again.
+with `cargo check` against `tauri` 2.13.1 and `uuid` 1.29.3 when written; nothing in this repo
+checks it again. Building a Tauri app with it, as in [Tauri wiring](#tauri-wiring), does.
 
 ## Shared run-file fixtures
 

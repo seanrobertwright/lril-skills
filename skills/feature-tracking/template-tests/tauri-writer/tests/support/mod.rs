@@ -149,3 +149,40 @@ pub fn read_zip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     }
     out
 }
+
+/// Makes a file link at `link` to `target`. False when the OS refuses (such as Windows without
+/// the privilege for file links), so the caller can skip.
+pub fn link_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    match made {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("skipped: the OS refused a file link: {e}");
+            false
+        }
+    }
+}
+
+/// Makes a folder link at `link` to `target`: a junction on Windows (which needs no privilege),
+/// a symbolic link elsewhere. False when the OS refuses.
+pub fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !made {
+        eprintln!("skipped: the OS refused a folder link");
+    }
+    made
+}

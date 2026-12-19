@@ -368,3 +368,74 @@ fn keeps_every_line_ever_written_through_parts_runs_mark_sent_and_export() {
     written.sort();
     assert_eq!(kept, written);
 }
+
+// --- links are never followed ------------------------------------------------------------------
+
+#[test]
+fn a_link_named_like_a_run_file_is_not_listed_moved_or_exported() {
+    let dir = TempDir::new("ft-rust-writer");
+    let outside = TempDir::new("ft-rust-outside");
+    let secret = outside.path().join("secret.txt");
+    fs::write(&secret, "not a run file").unwrap();
+    let link = dir.path().join(name(RUN_B));
+    if !link_file(&secret, &link) {
+        return;
+    }
+    let mut w = writer(&dir, RUN_A, None);
+    w.append(&record(1, RUN_A)).unwrap();
+    assert!(w.finished().unwrap().is_empty());
+    assert!(w.mark_sent(&batch(&name(RUN_B), link.clone())).unwrap_err().contains("not a finished run file"));
+    let names: Vec<String> = read_zip(&w.export().unwrap()).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec![name(RUN_A)]);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "not a run file");
+}
+
+#[test]
+fn never_writes_the_current_file_through_a_link() {
+    let dir = TempDir::new("ft-rust-writer");
+    let outside = TempDir::new("ft-rust-outside");
+    let target = outside.path().join("elsewhere.jsonl");
+    if !link_file(&target, &dir.path().join(name(RUN_A))) {
+        return;
+    }
+    let mut w = writer(&dir, RUN_A, None);
+    assert!(w.append(&record(1, RUN_A)).unwrap_err().contains("link"));
+    assert!(!target.exists());
+}
+
+#[test]
+fn refuses_a_sent_folder_that_is_a_link_for_mark_sent_and_export() {
+    let dir = TempDir::new("ft-rust-writer");
+    let outside = TempDir::new("ft-rust-outside");
+    fs::write(outside.path().join(name(RUN_B)), "outside\n").unwrap();
+    let mut old = writer(&dir, RUN_B, None);
+    old.append(&record(1, RUN_B)).unwrap();
+    old.close();
+    if !link_dir(outside.path(), &dir.path().join("sent")) {
+        return;
+    }
+    let w = writer(&dir, RUN_A, None);
+    let listed = w.finished().unwrap().remove(0);
+    assert!(w.mark_sent(&listed).unwrap_err().contains("link or not a folder"));
+    assert!(w.export().unwrap_err().contains("link or not a folder"));
+    assert_eq!(lines(&fs::read_to_string(dir.path().join(&listed.id)).unwrap()).len(), 1);
+    assert_eq!(fs::read_to_string(outside.path().join(name(RUN_B))).unwrap(), "outside\n");
+}
+
+#[test]
+fn mark_sent_never_replaces_a_dangling_link_in_sent() {
+    let dir = TempDir::new("ft-rust-writer");
+    let mut old = writer(&dir, RUN_B, None);
+    old.append(&record(1, RUN_B)).unwrap();
+    old.close();
+    fs::create_dir(dir.path().join("sent")).unwrap();
+    let dangling = dir.path().join("sent").join(name(RUN_B));
+    if !link_file(&dir.path().join("missing.jsonl"), &dangling) {
+        return;
+    }
+    let w = writer(&dir, RUN_A, None);
+    let listed = w.finished().unwrap().remove(0);
+    assert!(w.mark_sent(&listed).unwrap_err().contains("already in sent"));
+    assert_eq!(lines(&fs::read_to_string(dir.path().join(&listed.id)).unwrap()).len(), 1);
+    assert!(fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+}

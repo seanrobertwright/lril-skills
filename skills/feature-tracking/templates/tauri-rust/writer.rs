@@ -1,4 +1,4 @@
-// feature-tracking template: tauri-rust/writer.rs v1
+// feature-tracking template: tauri-rust/writer.rs v2
 //! The Tauri core's writer: the only code that writes run files. It behaves as the Electron
 //! writer (`electron/writer.ts`) does.
 //!
@@ -14,9 +14,13 @@
 //! - `current_file()` is the part being written. Every other run file in the folder is finished.
 //! - `mark_sent` moves a finished file into `sent/`. It looks the batch up by `id` among the files
 //!   `finished()` lists and never uses the batch's `file` path, so it can move only a finished
-//!   run file in the log folder. Nothing is ever deleted.
+//!   run file in the log folder. It never replaces a file already in `sent/`, even one that
+//!   appears there while it works. Nothing is ever deleted.
 //! - `export()` zips every run file, in the folder and in `sent/`, including the current one so
 //!   far.
+//! - Links are never followed: a symbolic link or junction named like a run file is not a run
+//!   file (it is not listed, moved or exported), the current file is never written through a
+//!   link, and a `sent` that is a link (or not a folder) is refused.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -88,7 +92,53 @@ fn io_error(path: &Path, e: std::io::Error) -> String {
     format!("feature-tracking: {}: {e}", path.display())
 }
 
-/// The run files directly in `folder`, sorted by name. A missing folder has none.
+/// The `sent/` folder of `dir`, refused when it is a link or not a folder. `create` makes it
+/// when missing; otherwise a missing folder gives None.
+fn sent_folder(dir: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let sent = dir.join(SENT_FOLDER);
+    match fs::symlink_metadata(&sent) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            Err(format!("feature-tracking: {} is a link or not a folder; refusing to use it", sent.display()))
+        }
+        Ok(_) => Ok(Some(sent)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            fs::create_dir(&sent).map_err(|e| io_error(&sent, e))?;
+            Ok(Some(sent))
+        }
+        Err(e) => Err(io_error(&sent, e)),
+    }
+}
+
+/// Moves `from` to `to` without ever replacing what is at `to`: a hard link made at `to` (which
+/// fails when anything, even a dangling link, is there) and then the old name removed, or, where
+/// the file system has no hard links, an exclusive copy and then the old name removed. The
+/// records are at `to` before `from` goes. `Ok(false)` means something was already at `to` and
+/// nothing changed.
+fn move_no_replace(from: &Path, to: &Path) -> Result<bool, String> {
+    let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
+    match fs::hard_link(from, to) {
+        Ok(()) => {}
+        Err(e) if taken(&e) => return Ok(false),
+        Err(_) => {
+            let mut source = File::open(from).map_err(|e| io_error(from, e))?;
+            let mut target = match OpenOptions::new().write(true).create_new(true).open(to) {
+                Ok(file) => file,
+                Err(e) if taken(&e) => return Ok(false),
+                Err(e) => return Err(io_error(to, e)),
+            };
+            std::io::copy(&mut source, &mut target).map_err(|e| io_error(to, e))?;
+            target.sync_all().map_err(|e| io_error(to, e))?;
+        }
+    }
+    fs::remove_file(from).map_err(|e| io_error(from, e))?;
+    Ok(true)
+}
+
+/// The run files directly in `folder`, sorted by name: regular files only, never a link. A
+/// missing folder has none.
 fn run_files(folder: &Path) -> Result<Vec<String>, String> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -99,7 +149,8 @@ fn run_files(folder: &Path) -> Result<Vec<String>, String> {
     for entry in entries {
         let entry = entry.map_err(|e| io_error(folder, e))?;
         let Ok(name) = entry.file_name().into_string() else { continue };
-        if is_run_file_name(&name) && fs::metadata(entry.path()).map(|m| m.is_file()).unwrap_or(false) {
+        // `DirEntry::file_type` does not follow links: a link is never `is_file()`.
+        if is_run_file_name(&name) && entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             names.push(name);
         }
     }
@@ -144,6 +195,9 @@ impl RunWriter {
         if self.file.is_none() {
             fs::create_dir_all(&self.dir).map_err(|e| io_error(&self.dir, e))?;
             let path = self.current_file();
+            if fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                return Err(format!("feature-tracking: {} is a link; refusing to write through it", path.display()));
+            }
             let file = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| io_error(&path, e))?;
             self.size = file.metadata().map_err(|e| io_error(&path, e))?.len();
             self.file = Some(file);
@@ -192,13 +246,12 @@ impl RunWriter {
         let Some(found) = found else {
             return Err(format!("feature-tracking: not a finished run file: {:?}", batch.id));
         };
-        let sent = self.dir.join(SENT_FOLDER);
-        fs::create_dir_all(&sent).map_err(|e| io_error(&sent, e))?;
+        let sent = sent_folder(&self.dir, true)?.expect("created when missing");
         let target = sent.join(&found.id);
-        if target.exists() {
+        if fs::symlink_metadata(&target).is_ok() || !move_no_replace(&found.file, &target)? {
             return Err(format!("feature-tracking: {} is already in sent/", found.id));
         }
-        fs::rename(&found.file, &target).map_err(|e| io_error(&found.file, e))
+        Ok(())
     }
 
     /// A zip of every run file, in the log folder and in `sent/`, including the current one.
@@ -208,7 +261,10 @@ impl RunWriter {
             let path = self.dir.join(&name);
             entries.push(ZipEntry { data: fs::read(&path).map_err(|e| io_error(&path, e))?, name });
         }
-        let sent = self.dir.join(SENT_FOLDER);
+        let sent = match sent_folder(&self.dir, false)? {
+            Some(sent) => sent,
+            None => return zip(&entries),
+        };
         for name in run_files(&sent)? {
             let path = sent.join(&name);
             entries.push(ZipEntry { data: fs::read(&path).map_err(|e| io_error(&path, e))?, name: format!("{SENT_FOLDER}/{name}") });

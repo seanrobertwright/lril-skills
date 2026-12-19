@@ -454,8 +454,9 @@ This run only reports. The script:
   `dependencies` or `devDependencies`, and Tauri when it has a `src-tauri/` folder holding
   `tauri.conf.json`, `tauri.conf.json5` or `Tauri.toml`. A project that is both, or neither, is
   refused (exit 2) with a message saying so, and nothing is written. A `package.json` that lists
-  `@tauri-apps/api` or `@tauri-apps/cli` with no `src-tauri/` config is refused with a message
-  asking for the folder that holds `src-tauri/`. For Tauri, a `src-tauri/src/feature_tracking`
+  `@tauri-apps/api` or `@tauri-apps/cli` but not `electron`, in a folder with no `src-tauri/`
+  config, is refused with a message asking for the folder that holds `src-tauri/`; one that
+  also lists `electron` is set up as Electron. For Tauri, a `src-tauri/src/feature_tracking`
   that leads outside the app folder through a link is refused too
 - picks the template files: `templates/core/` and `templates/electron/` for Electron;
   `templates/core/` and `templates/tauri/` for Tauri, plus the Rust files of

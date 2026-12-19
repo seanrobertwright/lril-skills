@@ -57,13 +57,23 @@ function copyTemplatesInto(dest, root = TEMPLATES) {
   }
 }
 
-/** A templates folder like the real one, with `electron/writer.ts` raised to v2 and changed. */
+/** The version in the header of the skill's template `file`, such as `electron/writer.ts`. */
+function templateVersion(file) {
+  return Number(HEADER_RE.exec(fs.readFileSync(path.join(TEMPLATES, file), 'utf8').split(/\r?\n/, 1)[0])[2]);
+}
+
+/** `text` with the version in its first-line header set to `version`. */
+function withVersion(text, version) {
+  return text.replace(/ v\d+(\r?\n)/, ` v${version}$1`);
+}
+
+/** A templates folder like the real one, with `electron/writer.ts` raised one version and changed. */
 function newerTemplates(dir) {
   const root = path.join(dir, 'templates');
   copyTemplatesInto(root);
   const writer = path.join(root, 'electron', 'writer.ts');
   const lines = fs.readFileSync(writer, 'utf8').split('\n');
-  lines[0] = '// feature-tracking template: electron/writer.ts v2';
+  lines[0] = `// feature-tracking template: electron/writer.ts v${templateVersion('electron/writer.ts') + 1}`;
   lines.splice(5, 0, ' * An added line.', ' * Another added line.');
   lines.splice(lines.length - 3, 1);
   fs.writeFileSync(writer, lines.join('\n'));
@@ -170,7 +180,7 @@ describe('setup: a fresh Electron project', () => {
 });
 
 describe('setup: an older copy', () => {
-  /** An app with a v1 copy and user files, checked against templates where writer.ts is v2. */
+  /** An app with a copy of the current templates and user files, checked against templates where writer.ts is one version newer. */
   function olderCopy(dir) {
     const templates = newerTemplates(dir);
     const app = fakeElectronApp(dir);
@@ -192,15 +202,16 @@ describe('setup: an older copy', () => {
 
       const writer = fileState(model, 'electron/writer.ts');
       assert.equal(writer.state, 'stale');
-      assert.equal(writer.from, 1);
-      assert.equal(writer.to, 2);
+      const current = templateVersion('electron/writer.ts');
+      assert.equal(writer.from, current);
+      assert.equal(writer.to, current + 1);
       assert.equal(writer.added, 3);
       assert.equal(writer.removed, 2);
       for (const f of model.files.filter((x) => x.path !== 'electron/writer.ts')) assert.equal(f.state, 'current', f.path);
       assert.equal(model.plan.state, 'exists');
       assert.equal(model.wrote, false);
 
-      assert.match(summary, /electron\/writer\.ts.*v1 -> v2.*\+3 -2/);
+      assert.match(summary, new RegExp(`electron/writer\\.ts.*v${current} -> v${current + 1}.*\\+3 -2`));
       assert.match(summary, /Nothing written/);
       assert.deepEqual(snapshot(app), before);
     });
@@ -231,7 +242,7 @@ describe('setup: an older copy', () => {
       const folder = path.join(app, DEFAULT_FOLDER);
       copyTemplatesInto(folder);
       const writer = path.join(folder, 'electron', 'writer.ts');
-      const newer = fs.readFileSync(writer, 'utf8').replace(/ v1(\r?\n)/, ' v9$1');
+      const newer = withVersion(fs.readFileSync(writer, 'utf8'), templateVersion('electron/writer.ts') + 7);
       fs.writeFileSync(writer, newer);
       const zip = path.join(folder, 'electron', 'zip.ts');
       fs.writeFileSync(zip, 'export const mine = true;\n');
@@ -529,18 +540,19 @@ describe('setup: a fresh Tauri project', () => {
       const app = fakeTauriApp(dir);
       assert.equal(runSetup([app, '--yes']).status, 0);
       const writer = path.join(app, RUST_FOLDER, 'writer.rs');
-      // The app's v1 copy carries a line of its own; the skill's templates raise writer.rs to v2.
+      // The app's copy carries a line of its own; the skill's templates raise writer.rs one version.
       const template = fs.readFileSync(writer, 'utf8');
       fs.writeFileSync(writer, template.replace('pub const SENT_FOLDER', '// an old line\npub const SENT_FOLDER'));
       const templates = path.join(dir, 'templates');
       fs.cpSync(TEMPLATES, templates, { recursive: true });
       const raised = path.join(templates, 'tauri-rust', 'writer.rs');
-      fs.writeFileSync(raised, fs.readFileSync(raised, 'utf8').replace(/ v1(\r?\n)/, ' v2$1'));
+      const current = templateVersion('tauri-rust/writer.rs');
+      fs.writeFileSync(raised, withVersion(fs.readFileSync(raised, 'utf8'), current + 1));
 
       const report = runSetup([app, '--json'], { templates });
       assert.equal(report.status, 0, report.stderr);
       const stale = fileState(splitJsonOutput(report.stdout).model, 'tauri-rust/writer.rs');
-      assert.deepEqual({ state: stale.state, from: stale.from, to: stale.to, added: stale.added, removed: stale.removed }, { state: 'stale', from: 1, to: 2, added: 1, removed: 2 });
+      assert.deepEqual({ state: stale.state, from: stale.from, to: stale.to, added: stale.added, removed: stale.removed }, { state: 'stale', from: current, to: current + 1, added: 1, removed: 2 });
       assert.match(fs.readFileSync(writer, 'utf8'), /an old line/);
 
       assert.equal(runSetup([app, '--yes'], { templates }).status, 0);
