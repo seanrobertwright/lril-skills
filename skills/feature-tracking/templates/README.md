@@ -11,7 +11,9 @@ install.
 | `core/clock.ts` | any process | the one date helper: UTC timestamps and dates |
 | `electron/writer.ts` | main | the only writer: run files, size-cap parts, `currentFile`, `finished`, `markSent`, `export` |
 | `electron/zip.ts` | main | the export zip, built on Node's zlib |
-| `electron/main.ts` | main | `setupTrackingMain({ app, ipcMain, isTrustedSender })`: session, install id, writer, IPC handlers |
+| `electron/main.ts` | main | `setupTrackingMain({ app, ipcMain, isTrustedSender })`: session, install id, writer, tracking setting, IPC handlers |
+| `electron/setting.ts` | main | `openTrackingSetting`: the tracking on/off setting kept in the app's data folder |
+| `electron/controls.ts` | main | `createTrackingControls`: the tracking checkbox, "Export usage data" and "Reveal usage data" menu items |
 | `electron/preload.ts` | preload | `exposeTracking({ contextBridge, ipcRenderer })`: exposes `window.featureTracking` |
 | `electron/renderer.ts` | renderer | `startRendererTracking({ enabled })`: a tracker whose `Sink` sends records over IPC |
 | `electron/channels.ts` | main, preload | the IPC channel names |
@@ -19,6 +21,9 @@ install.
 | `tauri-rust/writer.rs` | Tauri core | the only writer: run files, size-cap parts, `current_file`, `finished`, `mark_sent`, `export` |
 | `tauri-rust/tracking.rs` | Tauri core | `Tracking`: the session, the webview's `append`, Rust-side `track`, and the writer calls |
 | `tauri-rust/commands.rs` | Tauri core | the Tauri glue: `setup_tracking` and the two commands |
+| `tauri-rust/setting.rs` | Tauri core | `TrackingSetting`: the tracking on/off setting kept in the app's data folder |
+| `tauri-rust/controls.rs` | Tauri core | what Export and Reveal do: `write_export`, `reveal_target`, `export_file_name` |
+| `tauri-rust/menu.rs` | Tauri core | the Tauri glue for the controls: the `usage_data_menu` submenu |
 | `tauri-rust/record.rs` | Tauri core | the v1 record, `parse_record` and `RECORD_LIMITS`, as in `core/track.ts` |
 | `tauri-rust/session.rs` | Tauri core | the install id kept between launches and the run id |
 | `tauri-rust/trust.rs` | Tauri core | `TrustedOrigins`: which pages may call the commands |
@@ -63,9 +68,9 @@ so pass an `onError` that logs where you will see it. The main process keeps onl
 `props` and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own
 session, and the writer stamps `seq`.
 
-Listing, moving and exporting run files are not on IPC. The "Export usage data" menu item and
-any later uploader run in the main process and call the `writer` that `setupTrackingMain`
-returns. `markSent` accepts only a batch id the writer itself lists in `finished()`, and moves
+Listing, moving and exporting run files are not on IPC, and neither is the tracking setting.
+The [in-app controls](#in-app-controls) and any later uploader run in the main process and use
+the `writer` and `setting` that `setupTrackingMain` returns. `markSent` accepts only a batch id the writer itself lists in `finished()`, and moves
 that file from the log folder into `sent/`; the batch's `file` field is never used to find the
 file.
 
@@ -76,13 +81,16 @@ Tauri apps already have `serde` and `serde_json`). `serde` and `serde_json` are 
 cargo test is pinned to. `uuid` is used only by `commands.rs`, which the cargo test does not
 build; 1.29.3 is the version it was type-checked with (see
 [Testing the Rust writer](#testing-the-rust-writer)). Later 1.x versions of all three should
-work:
+work. The two plugins are used only by `menu.rs`, from Rust; 2.9.0 and 2.7.3 are the versions it
+was type-checked with, and later 2.x versions should work:
 
 ```toml
 [dependencies]
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 uuid = { version = "1.29.3", features = ["v4"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
 ```
 
 Declare the module and start tracking in `src-tauri/src/lib.rs`:
@@ -94,14 +102,19 @@ use tauri::Manager;
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             feature_tracking::setup_tracking(app.handle(), feature_tracking::SetupOptions {
                 trusted_origins: vec!["tauri://localhost".into(), "http://tauri.localhost".into(), "http://localhost:1420".into()],
-                enabled: Box::new(|| true), // read the app's tracking setting here
                 os: None,
                 max_bytes: None,
                 on_error: None,
             })?;
+            // The in-app controls, here added to Tauri's default menu.
+            let menu = tauri::menu::Menu::default(app.handle())?;
+            menu.append(&feature_tracking::usage_data_menu(app.handle())?)?;
+            app.set_menu(menu)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -129,6 +142,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { startWebviewTracking } from './feature-tracking/tauri/webview.ts';
 import type { plan } from './feature-tracking/plan.ts';
 
+// The Rust side drops every record while the tracking setting is off, so the webview can leave
+// its own switch on.
 const tracker = await startWebviewTracking<typeof plan>({ invoke, enabled: () => true });
 tracker.track('export.finished', { format: 'pdf', ms: 412 });
 ```
@@ -183,12 +198,55 @@ error unless the app passes its own. The Rust side keeps only a record's `ts`, `
 and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own session,
 and the writer stamps `seq`.
 
-`finished`, `mark_sent` and `export` are not commands. The "Export usage data" menu item and
-any later uploader run on the Rust side and call them on `app.state::<Tracking>()`. `mark_sent`
+`finished`, `mark_sent` and `export` are not commands, and neither is the tracking setting. The
+[in-app controls](#in-app-controls) and any later uploader run on the Rust side and call them on
+`app.state::<Tracking>()`. `mark_sent`
 accepts only a batch id the writer itself lists in `finished()`, and moves that file from the
 log folder into `sent/`; the batch's `file` field is never used to find the file. The Rust
 export zip stores its entries uncompressed; the analyse script reads stored and deflated zips
 alike.
+
+## In-app controls
+
+Both runtimes get the same three controls, for the app's menu:
+
+- **Track feature usage**, a check item: turns tracking on or off. The choice is kept in
+  `<data folder>/feature-tracking/settings.json` (`userData` in Electron, `app_data_dir()` in
+  Tauri) and holds across restarts. Tracking is on by default, and a missing or corrupt file
+  means on. The file is replaced whole on each save and never read or written through a link.
+  While tracking is off, the main process (Electron) or the Rust side (Tauri) drops every record
+  before the writer, whatever a window's own `enabled` says, so nothing is written.
+- **Export usage data…**: asks the save dialog where to write, then writes the `Sink`'s
+  `export()` zip there: every run file, in the log folder and in `sent/`, including the current
+  run so far. It is a copy: nothing is moved or removed. The suggested name is
+  `usage-data-<UTC date>.zip`.
+- **Reveal usage data**: shows the log folder in the file manager, with the run file being
+  written selected when there is one (`shell.showItemInFolder` in Electron,
+  `reveal_item_in_dir` in Tauri). On macOS the log folder is under the hidden `~/Library`.
+
+None of them is on IPC or a Tauri command: a page cannot export, reveal, change the setting or
+name a path. The save path comes only from the dialog, in the main process or on the Rust side.
+
+In Electron, `createTrackingControls` takes Electron's `dialog` and `shell` as arguments, like
+the other main-process modules:
+
+```ts
+import { app, dialog, Menu, shell } from 'electron';
+import { createTrackingControls } from './feature-tracking/electron/controls.ts';
+
+const { writer, setting } = setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') });
+const controls = createTrackingControls({ writer, setting, dialog, shell, defaultFolder: app.getPath('downloads') });
+Menu.setApplicationMenu(Menu.buildFromTemplate([...appMenu, { label: 'Usage data', submenu: controls.menuItems() }]));
+```
+
+A failed export or reveal from the menu goes to `onError`. Main-process trackers made with
+`createTracker` pass `enabled: setting.enabled`.
+
+In Tauri, `setup_tracking` opens the setting and keeps it in managed state as
+`Arc<TrackingSetting>`. `usage_data_menu(app.handle())` builds the "Usage data" submenu and
+handles its three items (see [Tauri wiring](#tauri-wiring)); call it once, after
+`setup_tracking`. It uses the dialog and opener plugins from Rust only, so the webview needs no
+permission for either. A failed export or reveal goes to `on_error`.
 
 ## Template version header
 
@@ -229,19 +287,19 @@ No output and exit code 0 mean the types hold.
 
 ## Testing the Rust writer
 
-The Rust templates that need no Tauri (every `tauri-rust/` file except `commands.rs` and
-`mod.rs`) have their own cargo test in `template-tests/tauri-writer`. It covers the same
-behaviours as the Electron writer's tests, plus record parsing, install ids, the origin check
-and `Tracking`. It runs outside `npm test`, so the repo's test suite needs no Rust toolchain.
+The Rust templates that need no Tauri (every `tauri-rust/` file except `commands.rs`, `menu.rs`
+and `mod.rs`) have their own cargo test in `template-tests/tauri-writer`. It covers the same
+behaviours as the Electron writer's tests, plus record parsing, install ids, the origin check,
+`Tracking`, the tracking setting and the export and reveal logic of the controls. It runs outside `npm test`, so the repo's test suite needs no Rust toolchain.
 Run it from the repo root:
 
 ```sh
 cargo test --manifest-path skills/feature-tracking/template-tests/tauri-writer/Cargo.toml
 ```
 
-`commands.rs` needs the `tauri` crate, so the cargo test leaves it out. It was type-checked
-with `cargo check` against `tauri` 2.13.1 and `uuid` 1.29.3 when written; nothing in this repo
-checks it again. Building a Tauri app with it, as in [Tauri wiring](#tauri-wiring), does.
+`commands.rs` and `menu.rs` need the `tauri` crate, so the cargo test leaves them out. They were
+type-checked with `cargo check` against `tauri` 2.13.1, `uuid` 1.29.3, `tauri-plugin-dialog`
+2.9.0 and `tauri-plugin-opener` 2.7.3 when written; nothing in this repo checks them again. Building a Tauri app with it, as in [Tauri wiring](#tauri-wiring), does.
 
 ## Shared run-file fixtures
 

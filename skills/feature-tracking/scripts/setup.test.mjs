@@ -62,6 +62,12 @@ function templateVersion(file) {
   return Number(HEADER_RE.exec(fs.readFileSync(path.join(TEMPLATES, file), 'utf8').split(/\r?\n/, 1)[0])[2]);
 }
 
+/** `<path> v<version>` from the template header on the first line of `text`, or null. */
+function readHeaderOf(text) {
+  const match = HEADER_RE.exec(text.split(/\r?\n/, 1)[0]);
+  return match ? `${match[1]} v${match[2]}` : null;
+}
+
 /** `text` with the version in its first-line header set to `version`. */
 function withVersion(text, version) {
   return text.replace(/ v\d+(\r?\n)/, ` v${version}$1`);
@@ -111,6 +117,21 @@ describe('setup: a fresh Electron project', () => {
       for (const f of model.files) assert.equal(f.state, 'new', f.path);
       assert.equal(model.plan.state, 'new');
       assert.match(summary, /Electron/);
+    });
+  });
+
+  it('copies the in-app control templates (setting and controls) with their version headers', () => {
+    withTempDir((dir) => {
+      const app = fakeElectronApp(dir);
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model } = splitJsonOutput(result.stdout);
+      for (const file of ['electron/setting.ts', 'electron/controls.ts']) {
+        const copied = fs.readFileSync(path.join(app, DEFAULT_FOLDER, file), 'utf8');
+        assert.equal(readHeaderOf(copied), `${file} v${templateVersion(file)}`);
+        assert.equal(fileState(model, file).state, 'new');
+        assert.equal(fileState(model, file).to, templateVersion(file));
+      }
     });
   });
 
@@ -484,6 +505,22 @@ describe('setup: a fresh Tauri project', () => {
       assert.match(summary, /Tauri project/);
       assert.match(summary, /src-tauri\/src\/feature_tracking\/writer\.rs/);
       assert.doesNotMatch(summary, /electron\//);
+    });
+  });
+
+  it('copies the in-app control templates (setting, controls and menu) into src-tauri with their version headers', () => {
+    withTempDir((dir) => {
+      const app = fakeTauriApp(dir);
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model } = splitJsonOutput(result.stdout);
+      for (const file of ['tauri-rust/setting.rs', 'tauri-rust/controls.rs', 'tauri-rust/menu.rs']) {
+        const name = file.slice('tauri-rust/'.length);
+        const copied = fs.readFileSync(path.join(app, RUST_FOLDER, name), 'utf8');
+        assert.equal(readHeaderOf(copied), `${file} v${templateVersion(file)}`);
+        assert.equal(fileState(model, file).target, `src-tauri/src/feature_tracking/${name}`);
+        assert.equal(fileState(model, file).state, 'new');
+      }
     });
   });
 

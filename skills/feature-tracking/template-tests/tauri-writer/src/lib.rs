@@ -4,10 +4,14 @@
 
 #[path = "../../../templates/tauri-rust/clock.rs"]
 pub mod clock;
+#[path = "../../../templates/tauri-rust/controls.rs"]
+pub mod controls;
 #[path = "../../../templates/tauri-rust/record.rs"]
 pub mod record;
 #[path = "../../../templates/tauri-rust/session.rs"]
 pub mod session;
+#[path = "../../../templates/tauri-rust/setting.rs"]
+pub mod setting;
 #[path = "../../../templates/tauri-rust/tracking.rs"]
 pub mod tracking;
 #[path = "../../../templates/tauri-rust/trust.rs"]

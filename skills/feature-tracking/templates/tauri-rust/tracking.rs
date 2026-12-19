@@ -1,4 +1,4 @@
-// feature-tracking template: tauri-rust/tracking.rs v1
+// feature-tracking template: tauri-rust/tracking.rs v2
 //! `Tracking`: the run's session and its writer, shared by the two Tauri commands and by Rust
 //! code. `commands.rs` creates one at startup and keeps it in Tauri's managed state.
 //!
@@ -11,8 +11,11 @@
 //! - Rust code records events with `track`. These calls are not type-checked against the plan,
 //!   so an event the plan does not declare is kept. Like the webview's records, they go through
 //!   the same parsing and limits, and a refused one goes to `on_error`. `track` never panics.
+//! - `enabled` is the off switch for every record, the webview's and Rust code's alike: while it
+//!   returns false, nothing is written. `setup_tracking` wires it to the persisted setting
+//!   (`setting.rs`).
 //! - `finished`, `mark_sent` and `export` are not commands. The "Export usage data" menu item
-//!   and any later uploader run on the Rust side and call them here.
+//!   (`menu.rs`) and any later uploader run on the Rust side and call them here.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -40,7 +43,7 @@ pub struct TrackingOptions {
     /// The origins of the app's own pages, for example `tauri://localhost`,
     /// `http://tauri.localhost` and, in development, the dev server's origin. At least one.
     pub trusted_origins: Vec<String>,
-    /// The off switch for Rust-side `track`, checked on every call.
+    /// The off switch for every record, from the webview or Rust code, checked on every call.
     pub enabled: Box<dyn Fn() -> bool + Send + Sync>,
     /// A new lowercase UUID on each call. Used at start for the install id and the run id.
     pub random_id: Box<dyn FnMut() -> String + Send>,
@@ -85,7 +88,8 @@ impl Tracking {
         Ok(Tracking { session, trusted, writer: Mutex::new(writer), user: Mutex::new(None), enabled, now, on_error })
     }
 
-    fn report(&self, error: &str) {
+    /// Reports `error` to `on_error`, as the menu items do for a failed export or reveal.
+    pub fn report(&self, error: &str) {
         (self.on_error)(error);
     }
 
@@ -113,9 +117,13 @@ impl Tracking {
     }
 
     /// The `feature_tracking_append` command: one record from the page at `sender_url`. A refusal
-    /// or write failure goes to `on_error`; the webview is not told.
+    /// or write failure goes to `on_error`; the webview is not told. While `enabled` returns
+    /// false, a trusted page's record is dropped unread.
     pub fn append_from(&self, sender_url: &str, value: &Value) {
         let result = if self.trusted.is_trusted(sender_url) {
+            if !(self.enabled)() {
+                return;
+            }
             parse_record(value).and_then(|record| self.write(record))
         } else {
             Err(UNTRUSTED.into())
