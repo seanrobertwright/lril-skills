@@ -23,7 +23,9 @@ function split(name) {
  * Build the name resolver for checked `features`, each `{ id, events, formerly, eventFormerly }`
  * where `formerly` lists former feature ids and `eventFormerly` maps an event id to its former
  * names. Each conflict is pushed onto `problems`: an id or name that is both live and an alias,
- * or an alias claimed by two entries. Returns `{ resolve, isKnown }`.
+ * or an alias claimed by two entries. A full former event name whose feature part is another
+ * feature's former id counts as claimed by both, since that feature's alias already covers it.
+ * Returns `{ resolve, isKnown }`.
  */
 export function buildNames(features, problems) {
   const live = new Map(features.map((f) => [f.id, new Set(f.events)]));
@@ -52,6 +54,14 @@ export function buildNames(features, problems) {
           problems.push(`former name ${full} is claimed by both ${eventAlias.get(full)} and ${target}`);
         } else eventAlias.set(full, target);
       }
+    }
+  }
+
+  for (const [full, target] of eventAlias) {
+    const old = split(full).feature;
+    const owner = featureAlias.get(old);
+    if (owner !== undefined && owner !== split(target).feature) {
+      problems.push(`former name ${full} is claimed by both ${target} and ${owner}, which lists ${old} as a former id`);
     }
   }
 

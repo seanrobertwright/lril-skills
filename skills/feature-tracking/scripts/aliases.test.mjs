@@ -124,6 +124,27 @@ describe('analyse: feature and event aliases', { skip: SKIP_WITHOUT_STRIPPING },
     assert.equal(model.features.some((f) => f.id === 'tags'), false);
   });
 
+  it('counts old-id records only from versions at or after the surviving entry\'s added', () => {
+    const { model } = analyse(
+      `export const plan = {
+        ${APP_FEATURE}
+        calm: { description: 'Calm mode', added: '0.5.0', formerly: ['focus'], events: { entered: {} } },
+      } as const;\n`,
+      [
+        ...launches(['p1', 'p2']),
+        ...launches(['p3'], '0.4.0'),
+        // p3 only ran 0.4.0, below calm's added: neither eligible nor an adopter.
+        record({ install: 'p3', ts: ts(WEEKS[0], 11), name: 'focus.entered', app: '0.4.0' }),
+        // p1's old-id use on 0.4.0 is dropped; p2's on 0.5.0 counts.
+        record({ install: 'p1', ts: ts(WEEKS[0], 11), name: 'focus.entered', app: '0.4.0' }),
+        record({ install: 'p2', ts: ts(WEEKS[1], 11), name: 'focus.entered', app: '0.5.0' }),
+      ],
+    );
+    const calm = feature(model, 'calm');
+    assert.equal(calm.eligible, 2);
+    assert.equal(calm.measures.adoption.adopters, 1);
+  });
+
   it('follows a feature renamed twice through one flat formerly list', () => {
     const { model } = analyse(
       `export const plan = {
@@ -165,7 +186,7 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
       record({ install: 'p2', ts: ts(WEEKS[1], 11), name: 'oldexport.used', app: '0.5.0' }),
       // At and after retirement: ignored for it.
       record({ install: 'p3', ts: ts(WEEKS[2], 11), name: 'legacy.used', app: '0.6.0' }),
-      record({ install: 'p1', ts: ts(WEEKS[3], 11), name: 'legacy.used', app: '0.7.0' }),
+      record({ install: 'p1', ts: ts('2026-11-29', 11), name: 'legacy.used', app: '0.7.0' }),
     ]);
   }
 
@@ -185,6 +206,10 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.equal(legacy.eligible, 2);
     assert.equal(legacy.measures.adoption.adopters, 2);
     assert.equal(legacy.measures.retention.retained, 0);
+    // Exposure ends at the last 0.5.0 record (p1 and p2's launch on 23 November), not at p1's
+    // 0.7.0 record on 29 November, which ends the window's exposure for live features.
+    assert.equal(legacy.exposureDays, 21);
+    assert.equal(feature(model, 'search').exposureDays, 27);
   });
 
   it('shows a Retired list in the report, escaped', () => {
@@ -294,6 +319,24 @@ describe('plan: alias, prop and version validation', () => {
     );
   });
 
+  it('rejects a full former event name that another feature covers through its former id', () => {
+    expectProblems(
+      {
+        calm: base({ formerly: ['focus', 'zen'], events: { entered: {}, finished: { formerly: ['done'] } } }),
+        labels: base({ events: { applied: { formerly: ['focus.done'] } } }),
+        other: base({ events: { used: { formerly: ['zen.entered'] } } }),
+      },
+      [
+        /former name focus\.done is claimed by both labels\.applied and calm, which lists focus as a former id/,
+        /former name zen\.entered is claimed by both other\.used and calm, which lists zen as a former id/,
+      ],
+    );
+    // A full former name under the same feature's own former id is the merge case, and allowed.
+    assert.doesNotThrow(() =>
+      validatePlan({ labels: base({ formerly: ['tags'], events: { applied: { formerly: ['tags.added'] } } }) }, 'plan.ts'),
+    );
+  });
+
   it('rejects malformed formerly lists', () => {
     expectProblems(
       {
@@ -334,6 +377,12 @@ describe('plan: alias, prop and version validation', () => {
         /a\.other: props must be an object/,
       ],
     );
+    const circular = {};
+    circular.self = circular;
+    expectProblems({ a: base({ events: { used: { props: { big: 10n, loop: circular } } } }) }, [
+      /a\.used: prop "big" has an unknown type 10;/,
+      /a\.used: prop "loop" has an unknown type \[object Object\];/,
+    ]);
     assert.doesNotThrow(() => validatePlan({ a: base({ events: { used: { props: { ok: 'string', list: ['x'] } } } }) }, 'plan.ts'));
   });
 

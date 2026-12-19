@@ -13,7 +13,7 @@
  *   above the feature's `added` (and, for a retired feature, below its `retired`). Only those
  *   qualifying records count toward the feature.
  * - Exposure is the whole days from a feature's first qualifying record to the last record in
- *   the window.
+ *   the window (for a retired feature, to its last qualifying record).
  * - Uses are qualifying records naming one of the feature's use events (`success.use`, or all of
  *   its events). Adopters are eligible units with a use.
  * - Adoption: adopters out of eligible units. Retention: adopters with uses in two or more ISO
@@ -37,8 +37,8 @@ export function unitOf(record) {
 }
 
 /**
- * Per unit, per app version: the first record's time and the ISO weeks with records.
- * Returns `Map<unit, Map<version, { firstMs, weeks: Set<weekStartMs> }>>`.
+ * Per unit, per app version: the first and last records' times and the ISO weeks with records.
+ * Returns `Map<unit, Map<version, { firstMs, lastMs, weeks: Set<weekStartMs> }>>`.
  */
 function versionsByUnit(records) {
   const units = new Map();
@@ -47,9 +47,10 @@ function versionsByUnit(records) {
     if (!units.has(unit)) units.set(unit, new Map());
     const versions = units.get(unit);
     const info = versions.get(r.app);
-    if (info === undefined) versions.set(r.app, { firstMs: r.tsMs, weeks: new Set([isoWeekStart(r.tsMs)]) });
+    if (info === undefined) versions.set(r.app, { firstMs: r.tsMs, lastMs: r.tsMs, weeks: new Set([isoWeekStart(r.tsMs)]) });
     else {
       if (r.tsMs < info.firstMs) info.firstMs = r.tsMs;
+      if (r.tsMs > info.lastMs) info.lastMs = r.tsMs;
       info.weeks.add(isoWeekStart(r.tsMs));
     }
   }
@@ -61,18 +62,20 @@ function qualifies(version, f) {
   return atLeast(version, f.added) && (f.retired === null || !atLeast(version, f.retired));
 }
 
-/** The units eligible for feature `f`: `Map<unit, { firstMs, activeWeeks }>`. */
+/** The units eligible for feature `f`: `Map<unit, { firstMs, lastMs, activeWeeks }>`. */
 function eligibleUnits(units, f) {
   const eligible = new Map();
   for (const [unit, versions] of units) {
     let firstMs = null;
+    let lastMs = null;
     const activeWeeks = new Set();
     for (const [version, info] of versions) {
       if (!qualifies(version, f)) continue;
       if (firstMs === null || info.firstMs < firstMs) firstMs = info.firstMs;
+      if (lastMs === null || info.lastMs > lastMs) lastMs = info.lastMs;
       for (const week of info.weeks) activeWeeks.add(week);
     }
-    if (firstMs !== null) eligible.set(unit, { firstMs, activeWeeks });
+    if (firstMs !== null) eligible.set(unit, { firstMs, lastMs, activeWeeks });
   }
   return eligible;
 }
@@ -81,8 +84,14 @@ function featureModel(f, units, records, lastMs) {
   const { tier, use, start, finish, bars } = f.success;
   const eligible = eligibleUnits(units, f);
   let firstMs = null;
-  for (const { firstMs: ms } of eligible.values()) if (firstMs === null || ms < firstMs) firstMs = ms;
-  const exposureDays = firstMs === null ? 0 : Math.floor((lastMs - firstMs) / DAY_MS);
+  let lastQualifyingMs = null;
+  for (const unit of eligible.values()) {
+    if (firstMs === null || unit.firstMs < firstMs) firstMs = unit.firstMs;
+    if (lastQualifyingMs === null || unit.lastMs > lastQualifyingMs) lastQualifyingMs = unit.lastMs;
+  }
+  // A retired feature's exposure ends at its last record from a version before `retired`.
+  const endMs = f.retired === null ? lastMs : lastQualifyingMs;
+  const exposureDays = firstMs === null ? 0 : Math.floor((endMs - firstMs) / DAY_MS);
 
   const useEvents = new Set(use);
   const perUnit = new Map();

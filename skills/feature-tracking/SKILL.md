@@ -64,9 +64,9 @@ The script:
   one row per feature with its tier, eligible people, days of exposure, each measure (counts
   first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes
   saying what was read and what was skipped. Retired features are not in the table: a "Retired"
-  list after it gives each one's last measured numbers. A firm verdict's pill is solid; a leaning one is
-  dashed and reads "Leaning …". The page has no external assets and no JavaScript, so it opens
-  offline
+  list after it gives each one's last measured numbers. A firm verdict's pill is solid; a
+  leaning one is dashed and reads "Leaning …". The page has no external assets and no
+  JavaScript, so it opens offline
 - prints a short Markdown summary to stdout, ending with the report's path
 
 Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking` (the tests do).
@@ -189,25 +189,34 @@ export const plan = {
     formerly: ['tags'],
     events: { applied: { formerly: ['tags.added'] }, removed: {} },
   },
-  print: { description: 'Print the document', added: '0.1.0', retired: '0.9.0', events: { printed: {} } },
+  print: {
+    description: 'Print the document',
+    added: '0.1.0',
+    retired: '0.9.0',
+    events: { printed: {} },
+  },
 } as const;
 ```
 
 - **Rename a feature:** list every past id in the new entry's `formerly`, as one flat list
-  (`calm` was `zen`, then `focus`). Records named `zen.entered` or `focus.entered` count as
-  `calm.entered`.
+  (`calm` was `zen`, then `focus`). Records named `zen.entered` or `focus.entered` are read as
+  `calm.entered`. Like every record, they count only when sent from a version at or after the
+  entry's `added`, so keep the feature's original `added` when you change its id.
 - **Rename an event:** list its past names in the event's `formerly`. A short name (`done`) is
   read within the feature and its past ids, so `focus.done` counts as `calm.finished`.
 - **Merge:** the surviving entry lists the old feature in `formerly`, and the old entry is
   removed. When an event also changed name, its `formerly` names the full old event
-  (`tags.added`). A person who used either feature counts once. Exposure still starts at the
-  surviving entry's `added`.
+  (`tags.added`). A person who used either feature counts once. Exposure keeps the surviving
+  entry's own `added`: the old feature's records count only from versions at or after it.
 - **Split:** retire the old feature and add the new ones; each new feature counts from its own
   `added`.
 - **Retire:** add `retired: '<version>'`, later than `added`. The feature leaves the verdict
   table and is listed under "Retired" with its last measured numbers. Its events stay known, and
-  its records from versions at or after `retired` are ignored.
+  its records from versions at or after `retired` are ignored. Its exposure ends at the last
+  record from a version before `retired`.
 
 Aliases apply before any measure. The plan fails validation when an id is both a live feature
 and someone's former id, when an event name is both live and a former name, when two entries
-claim the same former id or name, or when a `formerly` entry is not a valid id or name.
+claim the same former id or name (including a full former event name under another feature's
+former id, such as `focus.done` when `calm` lists `focus`), or when a `formerly` entry is not a
+valid id or name.

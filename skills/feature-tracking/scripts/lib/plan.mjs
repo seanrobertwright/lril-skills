@@ -64,6 +64,15 @@ function shown(value) {
   return typeof value === 'string' ? JSON.stringify(value) : String(value);
 }
 
+/** A plan value as JSON for a message, or as plain text when it has no JSON form. */
+function shownJson(value) {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 function isPropType(type) {
   if (typeof type === 'string') return PROP_TYPES.has(type);
   return Array.isArray(type) && type.length > 0 && type.every((v) => typeof v === 'string');
@@ -111,7 +120,7 @@ function checkEvent(where, entry, problems) {
       for (const [prop, type] of Object.entries(entry.props)) {
         if (!isPropType(type)) {
           problems.push(
-            `${where}: prop ${shown(prop)} has an unknown type ${JSON.stringify(type) ?? String(type)}; ` +
+            `${where}: prop ${shown(prop)} has an unknown type ${shownJson(type)}; ` +
               `use 'string', 'number', 'boolean' or a list of strings`,
           );
         }
