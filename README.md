@@ -280,7 +280,7 @@ Reads the usage records people exported from your desktop app (Tauri or Electron
 /feature-tracking analyse
 ```
 
-It reads JSONL run files from `~/.feature-tracking/<app id>/inbox/` (or a folder you name), keeps the trailing 8 ISO weeks (or a window you set), counts each person once by their user label or install, leaves out records from dev builds, and writes a self-contained HTML report to `~/.feature-tracking/<app id>/reports/`. A short summary appears in chat. A malformed tracking plan or a bad argument stops the run with a message saying what to fix.
+It reads JSONL run files and zip exports at any depth under `~/.feature-tracking/<app id>/inbox/` (or a folder you name), counts each record once however often it arrives, keeps the trailing 8 ISO weeks (or a window you set), counts each person once by their user label or install, leaves out records from dev builds, and writes a self-contained HTML report to `~/.feature-tracking/<app id>/reports/`. A short summary appears in chat. A malformed tracking plan or a bad argument stops the run with a message saying what to fix.
 
 **Use it when:** you want to know which features of your app people actually use, and which to keep, improve or cut.
 

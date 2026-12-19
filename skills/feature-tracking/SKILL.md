@@ -49,8 +49,19 @@ The script:
   `success`, `formerly`, `retired` and `props` are checked too (see
   [Tracking plan](#tracking-plan)). A malformed plan stops the run (exit 2) with every problem
   listed
-- reads every `.jsonl` file directly in the inbox, `~/.feature-tracking/<app id>/inbox/` by
-  default. Each line is one v1 record. A line that is not a valid v1 record is skipped and counted
+- reads every `.jsonl` file and every `.zip` export at any depth under the inbox,
+  `~/.feature-tracking/<app id>/inbox/` by default, so exports can be dropped in as they arrive.
+  Each line is one record. A zip it cannot read, or one that would unpack past the size limits
+  (256 MiB per entry, 512 MiB per zip, and 512 MiB from all zips in one run), any file in the
+  inbox larger than 256 MiB, or a subfolder it cannot open is named in the data notes, none of
+  its records are used, and the rest is read
+- skips and counts a line that does not parse or is not a valid v1 record, such as a half-written
+  last line after a crash
+- keeps one record per (`install`, `run`, `seq`), the first read, so the same export dropped twice
+  or a run sent mid-way and again later counts once. A record with that key but other content is
+  a conflict, counted and listed in the data notes. A record whose `v` is newer than 1 is set
+  aside and counted once however many times the same line is read, and none of its other fields
+  are used
 - takes each record's feature from the part of `name` before its first dot
   (`export.finished` belongs to `export`), after reading old names as their current ones through
   the plan's `formerly` aliases, whatever app version sent the record
@@ -62,11 +73,14 @@ The script:
 - measures each feature (see [Measures and verdicts](#measures-and-verdicts))
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
   one row per feature with its tier, eligible people, days of exposure, each measure (counts
-  first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes
-  saying what was read and what was skipped. Retired features are not in the table: a "Retired"
-  list after it gives each one's last measured numbers. A firm verdict's pill is solid; a
-  leaning one is dashed and reads "Leaning …". The page has no external assets and no
-  JavaScript, so it opens offline
+  first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes.
+  Retired features are not in the table: a "Retired" list after it gives each one's last measured
+  numbers. A firm verdict's pill is solid; a leaning one is dashed and reads "Leaning …". The page
+  has no external assets and no JavaScript, so it opens offline. The data notes say what was
+  read, skipped, set aside, de-duplicated and excluded across everything read, whatever its date,
+  and list the event names the plan does not declare, with their counts, among the non-dev
+  records in the window. An old name the plan lists in a `formerly`, and an event of a retired
+  feature, is never listed there
 - prints a short Markdown summary to stdout, ending with the report's path
 
 Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking` (the tests do).

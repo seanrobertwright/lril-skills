@@ -22,6 +22,10 @@
  *   `success.finish`: finishes out of starts, with finishes capped at starts.
  * - A retired feature is measured the same way but has no verdict: it is listed in `retired`
  *   instead of `features`.
+ * - Unknown events are the names of records in the window (dev records excluded) that are not a
+ *   declared event of a plan feature (retired ones included), even through aliases, with how
+ *   many records carry each, most first and then by name. The ingestion counts in `inputs` (files, records, duplicates, conflicts, skipped lines,
+ *   newer-schema records, dev records) cover everything read, whatever its date.
  */
 
 import { applyAliases } from './aliases.mjs';
@@ -34,6 +38,23 @@ import { atLeast } from './versions.mjs';
 /** The unit a record counts toward: its trimmed user label if set, else its install. */
 export function unitOf(record) {
   return typeof record.user === 'string' && record.user.trim() !== '' ? `user:${record.user.trim()}` : `install:${record.install}`;
+}
+
+/**
+ * Names of `records` that the plan does not know, as `[{ name, count }]`, most first. A name is
+ * known when it, or what its aliases resolve it to, is a declared event of any plan feature,
+ * retired ones included. Each name is listed as the record sent it.
+ */
+function unknownEvents(plan, records) {
+  const counts = new Map();
+  for (const r of records) {
+    const sent = r.formerName ?? r.name;
+    if (plan.isKnown(sent)) continue;
+    counts.set(sent, (counts.get(sent) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 /**
@@ -180,9 +201,15 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs }) 
       folder,
       files: inbox.files,
       records: inbox.records.length,
+      zips: inbox.zips,
       skippedLines: inbox.skippedLines,
+      newerSchema: inbox.newerSchema,
+      duplicates: inbox.duplicates,
+      conflicts: inbox.conflicts,
+      unreadable: inbox.unreadable,
       devExcluded: inbox.records.length - live.length,
     },
+    unknownEvents: unknownEvents(plan, inWindow),
     people: { active: units.size, installs: installs.size },
     features,
     retired,

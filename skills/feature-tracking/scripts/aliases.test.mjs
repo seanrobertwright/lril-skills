@@ -226,6 +226,32 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.match(summary, /Retired: `legacy`/);
   });
 
+  it('never reports aliased names or a retired feature\'s late events as unknown', () => {
+    const { model, html } = analyse(
+      `export const plan = {
+        ${APP_FEATURE}
+        export: { description: 'Export', added: '0.1.0', events: { finished: { formerly: ['done'] } } },
+        calm: { description: 'Calm', added: '0.1.0', formerly: ['focus'], events: { entered: {} } },
+        legacy: { description: 'Legacy', added: '0.1.0', retired: '0.6.0', events: { used: {} } },
+      } as const;\n`,
+      [
+        ...launches(['p1']),
+        record({ install: 'p1', ts: ts(WEEKS[0], 11), name: 'export.done' }),
+        record({ install: 'p1', ts: ts(WEEKS[0], 12), name: 'focus.entered' }),
+        record({ install: 'p1', ts: ts(WEEKS[1], 11), name: 'legacy.used', app: '0.7.0' }),
+        // Still unknown, and listed under the name it was sent with.
+        record({ install: 'p1', ts: ts(WEEKS[1], 12), name: 'focus.left' }),
+        record({ install: 'p1', ts: ts(WEEKS[1], 13), name: 'legacy.other', app: '0.7.0' }),
+      ],
+    );
+    assert.deepEqual(model.unknownEvents, [
+      { name: 'focus.left', count: 1 },
+      { name: 'legacy.other', count: 1 },
+    ]);
+    const notes = html.slice(html.indexOf('<h2 id="data-notes">'));
+    for (const name of ['export.done', 'focus.entered', 'legacy.used']) assert.doesNotMatch(notes, new RegExp(name.replace('.', '\\.')));
+  });
+
   it('shows no Retired list when nothing is retired', () => {
     const { model, html } = analyse(`export const plan = { ${APP_FEATURE} } as const;\n`, launches(['p1']));
     assert.deepEqual(model.retired, []);
