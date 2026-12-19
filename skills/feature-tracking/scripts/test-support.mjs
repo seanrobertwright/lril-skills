@@ -1,12 +1,13 @@
 /**
- * Helpers for the analyse tests: a temporary data home, run files written into an inbox, and the
- * analyse script spawned as a process.
+ * Helpers for the analyse tests: a temporary data home, run files and zip exports written into an
+ * inbox, and the analyse script spawned as a process.
  */
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 export const SCRIPT = fileURLToPath(new URL('./analyse.mjs', import.meta.url));
@@ -88,4 +89,65 @@ export function runAnalyse(args, { home, nodeFlags = [] } = {}) {
 export function splitJsonOutput(stdout) {
   const newline = stdout.indexOf('\n');
   return { model: JSON.parse(stdout.slice(0, newline)), summary: stdout.slice(newline + 1) };
+}
+
+/** JSONL text for a list of records or raw line strings, one per line. */
+export function jsonl(entries) {
+  return `${entries.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).join('\n')}\n`;
+}
+
+/**
+ * A zip archive as a Buffer, built with zlib. `entries` is `[{ name, content, method }]`, where
+ * content is a string or Buffer and method is 8 (deflate, the default) or 0 (stored).
+ */
+export function zipBuffer(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const { name, content, method = 8 } of entries) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+    const packed = method === 8 ? zlib.deflateRawSync(data) : data;
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = zlib.crc32(data) >>> 0;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(packed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    locals.push(local, nameBuf, packed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(packed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + packed.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+
+/** Write a zip export at `file` holding `entries` (see zipBuffer). */
+export function writeZip(file, entries) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, zipBuffer(entries));
 }

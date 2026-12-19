@@ -4,14 +4,15 @@
  * counts first, and a verdict pill (solid when firm, dashed and "Leaning ..." when leaning) with
  * its reasons.
  *
- * Feature ids, event names and descriptions come from the plan and the records, so every value
- * passes through esc(), every link through safeHref(), and the page carries a CSP that allows
- * only its own hashed stylesheet.
+ * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
+ * the inbox, so every value passes through esc(), every link through safeHref(), and the page
+ * carries a CSP that allows only its own hashed stylesheet.
  */
 
 import crypto from 'node:crypto';
 
 import { readableUtc, parseTimestamp } from './dates.mjs';
+import { MAX_LISTED } from './records.mjs';
 
 export function esc(value) {
   return String(value ?? '')
@@ -160,6 +161,59 @@ ${verdictCell(f)}
 </tr>`;
 }
 
+/** A `<ul>` of `items` (already HTML, already capped), with a closing "and N more" when cut short. */
+function cappedList(items, total) {
+  const more = total - items.length;
+  const tail = more > 0 ? `\n<li>and ${esc(more)} more</li>` : '';
+  return `<ul>\n${items.map((item) => `<li>${item}</li>`).join('\n')}${tail}\n</ul>`;
+}
+
+/** The data notes: what was read, and everything set aside, skipped or not in the plan. */
+function dataNotes(model) {
+  const { inputs, unknownEvents } = model;
+  const { newerSchema, conflicts, unreadable } = inputs;
+  const versionList = newerSchema.versions.map((v) => `v${esc(v)}`).join(', ');
+  const versions = versionList === '' ? '' : ` (${versionList}${newerSchema.moreVersions ? ' and others' : ''})`;
+  const unreadableItem =
+    unreadable.count === 0
+      ? '<li>Files and folders that could not be read: none</li>'
+      : `<li>Files and folders that could not be read, so none of their records are used: ${esc(unreadable.count)}\n${cappedList(
+          unreadable.examples.map((u) => `<span class="id">${esc(u.file)}</span>: ${esc(u.reason)}`),
+          unreadable.count,
+        )}</li>`;
+  const conflictItem =
+    conflicts.count === 0
+      ? '<li>Conflicting duplicates (same install, run and seq, other content; the first read is kept): 0</li>'
+      : `<li>Conflicting duplicates (same install, run and seq, other content; the first read is kept): ${esc(conflicts.count)}\n${cappedList(
+          conflicts.examples.map(
+            (c) =>
+              `install <span class="id">${esc(c.install)}</span>, run <span class="id">${esc(c.run)}</span>, seq ${esc(c.seq)}: kept <span class="id">${esc(c.kept)}</span>, dropped <span class="id">${esc(c.dropped)}</span>`,
+          ),
+          conflicts.count,
+        )}</li>`;
+  const unknownItem =
+    unknownEvents.length === 0
+      ? '<li>Unknown events (in the window; dev records excluded): none</li>'
+      : `<li>Unknown events (names the plan does not declare, with their record counts, among records in the window; dev records excluded):\n${cappedList(
+          unknownEvents.slice(0, MAX_LISTED).map((u) => `<span class="id">${esc(u.name)}</span>: ${esc(u.count)}`),
+          unknownEvents.length,
+        )}</li>`;
+  return `<h2 id="data-notes">Data notes</h2>
+<ul>
+<li>Inbox read: <span class="id">${esc(inputs.folder)}</span></li>
+<li>Run files read: ${esc(inputs.files)}</li>
+<li>Zip exports read: ${esc(inputs.zips)}</li>
+<li>Distinct records kept, after duplicates are dropped: ${esc(inputs.records)}</li>
+<li>Exact duplicates dropped: ${esc(inputs.duplicates)}</li>
+${conflictItem}
+<li>Lines skipped (unparsable, or not a valid record): ${esc(inputs.skippedLines)}</li>
+<li>Records set aside for a newer schema than this analysis reads${versions}: ${esc(newerSchema.records)}</li>
+${unreadableItem}
+<li>Dev records excluded: ${esc(inputs.devExcluded)}</li>
+${unknownItem}
+</ul>`;
+}
+
 /** The whole report page. */
 export function renderHtml(model) {
   const styleHash = crypto.createHash('sha256').update(STYLE).digest('base64');
@@ -191,14 +245,7 @@ export function renderHtml(model) {
 ${rows}
 </tbody>
 </table>
-<h2 id="data-notes">Data notes</h2>
-<ul>
-<li>Inbox read: <span class="id">${esc(inputs.folder)}</span></li>
-<li>Run files read: ${esc(inputs.files)}</li>
-<li>Records read: ${esc(inputs.records)}</li>
-<li>Lines skipped (not a v1 record): ${esc(inputs.skippedLines)}</li>
-<li>Dev records excluded: ${esc(inputs.devExcluded)}</li>
-</ul>
+${dataNotes(model)}
 </main>
 </body>
 </html>
@@ -228,7 +275,7 @@ export function renderMarkdown(model, htmlPath) {
       ),
     );
   }
-  if (inputs.skippedLines > 0) lines.push('', `${count(inputs.skippedLines, 'line')} skipped as not v1 records.`);
+  if (inputs.skippedLines > 0) lines.push('', `${count(inputs.skippedLines, 'line')} skipped as unparsable or not valid records.`);
   lines.push('', `Report: ${htmlPath}`);
   return lines.join('\n');
 }

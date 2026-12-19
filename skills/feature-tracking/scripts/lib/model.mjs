@@ -17,6 +17,10 @@
  *   weeks, out of adopters. Frequency: the median, over adopters, of uses per ISO week in which
  *   the adopter has a qualifying record. Completion, when the plan names `success.start` and
  *   `success.finish`: finishes out of starts, with finishes capped at starts.
+ * - Unknown events are the names of records in the window (dev records excluded) that are not a
+ *   declared event of a plan feature, with how many records carry each, most first and then by
+ *   name. The ingestion counts in `inputs` (files, records, duplicates, conflicts, skipped lines,
+ *   newer-schema records, dev records) cover everything read, whatever its date.
  */
 
 import { DAY_MS, isoDay, isoTimestamp, isoWeekStart, trailingWeeks } from './dates.mjs';
@@ -27,6 +31,19 @@ import { atLeast } from './versions.mjs';
 /** The unit a record counts toward: its trimmed user label if set, else its install. */
 export function unitOf(record) {
   return typeof record.user === 'string' && record.user.trim() !== '' ? `user:${record.user.trim()}` : `install:${record.install}`;
+}
+
+/** Names of `records` that no plan feature declares, as `[{ name, count }]`, most first. */
+function unknownEvents(plan, records) {
+  const declared = new Map(plan.features.map((f) => [f.id, new Set(f.events)]));
+  const counts = new Map();
+  for (const r of records) {
+    if (declared.get(r.feature)?.has(r.event)) continue;
+    counts.set(r.name, (counts.get(r.name) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 /**
@@ -155,9 +172,15 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs }) 
       folder,
       files: inbox.files,
       records: inbox.records.length,
+      zips: inbox.zips,
       skippedLines: inbox.skippedLines,
+      newerSchema: inbox.newerSchema,
+      duplicates: inbox.duplicates,
+      conflicts: inbox.conflicts,
+      unreadable: inbox.unreadable,
       devExcluded: inbox.records.length - live.length,
     },
+    unknownEvents: unknownEvents(plan, inWindow),
     people: { active: units.size, installs: installs.size },
     features,
   };
