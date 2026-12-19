@@ -81,7 +81,36 @@ export function resolveTrackingFolder(appFolder, into) {
   }
   const stat = statOrNull(folder);
   if (stat !== null && !stat.isDirectory()) throw new InputError(`the tracking folder is not a folder: ${folder}`);
+  if (!isInside(fs.realpathSync(appFolder), realpathOfDeepestExisting(folder))) {
+    throw new InputError(`--into must be a folder inside the app folder; "${given}" leads outside it through a link`);
+  }
   return folder;
+}
+
+/** True when `target` is `root` or below it. Both are real, resolved paths. */
+export function isInside(root, target) {
+  const rel = path.relative(root, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/**
+ * The real path of `target`: its deepest existing ancestor (or itself) resolved through every
+ * link, with the parts that do not exist yet appended.
+ */
+export function realpathOfDeepestExisting(target) {
+  const rest = [];
+  let current = target;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...rest.reverse());
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+      const parent = path.dirname(current);
+      if (parent === current) throw err;
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 /** The templates folder: `$FEATURE_TRACKING_TEMPLATES` when set (tests), else the skill's own. */

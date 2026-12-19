@@ -327,3 +327,73 @@ describe('setup: refusals', () => {
     });
   });
 });
+
+/**
+ * Make a link at `link` to `target`, a folder (`dir`, a junction on Windows) or a file (`file`).
+ * Returns false when the OS refuses, such as Windows without the privilege for file symlinks.
+ */
+function tryLink(target, link, kind) {
+  try {
+    fs.symlinkSync(target, link, kind === 'dir' ? 'junction' : 'file');
+    return true;
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'ENOSYS') return false;
+    throw err;
+  }
+}
+
+describe('setup: links never lead a write outside the tracking folder', () => {
+  it('leaves a template folder that is a link alone, and writes nothing through it', (t) => {
+    withTempDir((dir) => {
+      const app = fakeElectronApp(dir);
+      const folder = path.join(app, DEFAULT_FOLDER);
+      const outside = path.join(dir, 'outside');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.mkdirSync(outside);
+      if (!tryLink(outside, path.join(folder, 'electron'), 'dir')) return t.skip('this OS refused to create a folder link');
+
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model } = splitJsonOutput(result.stdout);
+      for (const f of model.files) {
+        assert.equal(f.state, f.path.startsWith('electron/') ? 'unrecognised' : 'new', f.path);
+      }
+      assert.deepEqual(listFiles(outside), []);
+      assert.ok(fs.existsSync(path.join(folder, 'core', 'track.ts')));
+      assert.ok(fs.existsSync(path.join(folder, 'plan.ts')));
+    });
+  });
+
+  it('leaves a dangling link at a target path alone, and creates nothing where it points', (t) => {
+    withTempDir((dir) => {
+      const app = fakeElectronApp(dir);
+      const folder = path.join(app, DEFAULT_FOLDER);
+      const outside = path.join(dir, 'outside');
+      fs.mkdirSync(path.join(folder, 'core'), { recursive: true });
+      fs.mkdirSync(outside);
+      const pointsAt = path.join(outside, 'track.ts');
+      if (!tryLink(pointsAt, path.join(folder, 'core', 'track.ts'), 'file')) return t.skip('this OS refused to create a file link');
+
+      const result = runSetup([app, '--yes', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const { model, summary } = splitJsonOutput(result.stdout);
+      assert.equal(fileState(model, 'core/track.ts').state, 'unrecognised');
+      assert.ok(!fs.existsSync(pointsAt));
+      assert.match(summary, /core\/track\.ts: a symbolic link or junction/);
+    });
+  });
+
+  it('refuses an --into that leads outside the app through a link, and writes nothing', (t) => {
+    withTempDir((dir) => {
+      const app = fakeElectronApp(dir);
+      const outside = path.join(dir, 'outside');
+      fs.mkdirSync(outside);
+      if (!tryLink(outside, path.join(app, 'link'), 'dir')) return t.skip('this OS refused to create a folder link');
+
+      const result = runSetup([app, '--into', 'link/tracking', '--yes']);
+      assert.equal(result.status, 2, result.stdout);
+      assert.match(result.stderr, /--into must be a folder inside the app folder/);
+      assert.deepEqual(listFiles(outside), []);
+    });
+  });
+});

@@ -70,6 +70,12 @@ function describeFile(f) {
   }
 }
 
+function describePlan(plan) {
+  if (plan.state === 'new') return `new        ${plan.path} (the tracking plan, empty)`;
+  if (plan.state === 'exists') return `exists     ${plan.path} (the tracking plan; left alone)`;
+  return `unrecognised ${plan.path}: a symbolic link or junction, or not a file; left alone`;
+}
+
 /** The chat summary: what was found, what would change, and what was written. */
 export function renderSummary(model, label, yes) {
   const lines = [
@@ -77,7 +83,7 @@ export function renderSummary(model, label, yes) {
     `Tracking folder: ${path.relative(model.app, model.folder) || '.'}`,
     '',
     ...model.files.map((f) => `  ${describeFile(f)}`),
-    `  ${model.plan.state === 'new' ? 'new       ' : 'exists    '} ${model.plan.path} (the tracking plan${model.plan.state === 'new' ? ', empty' : '; left alone'})`,
+    `  ${describePlan(model.plan)}`,
     '',
   ];
   if (!model.pending) {

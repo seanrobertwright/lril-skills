@@ -260,7 +260,7 @@ node <this skill's folder>/scripts/setup.mjs <app folder> [--into <folder>]
 This run only reports. The script:
 
 - checks its arguments first: a missing app folder or one that does not exist, an `--into` that
-  is empty, absolute or outside the app folder, a tracking folder that is a file, or an unknown
+  is empty, absolute or outside the app folder (including through a link), a tracking folder that is a file, or an unknown
   flag stops the run (exit 2) with a message saying what is wrong
 - detects the app's kind. An app is Electron when its `package.json` lists `electron` in
   `dependencies` or `devDependencies`. Any other project, or a folder with no `package.json`,
@@ -275,9 +275,11 @@ This run only reports. The script:
     upgrade adds and removes. An upgrade replaces the whole file, so any edits made to the copy
     are lost
   - `newer`: the copy has a newer version than the skill's; left alone
-  - `unrecognised`: the copy has no header for that file, or is not a file; left alone
-- lists `plan.ts`, the tracking plan, as `new` (setup will create it with no features) or
-  `exists` (left alone, whatever it holds)
+  - `unrecognised`: the copy has no header for that file, is not a file, or its path inside the
+    tracking folder passes through a symbolic link or junction; left alone, and nothing is
+    written through the link
+- lists `plan.ts`, the tracking plan, as `new` (setup will create it with no features), `exists`
+  (left alone, whatever it holds) or `unrecognised` (a link or not a file; left alone)
 - prints the list and ends with "Nothing written", or says the copy is up to date
 
 Add `--json` when you need the report model: stdout's first line is then the model as JSON
