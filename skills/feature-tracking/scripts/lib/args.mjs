@@ -8,7 +8,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const USAGE = 'usage: node analyse.mjs <app id> --plan <plan file> [--from <folder>] [--json]';
+import { parseDay } from './dates.mjs';
+
+export const USAGE =
+  'usage: node analyse.mjs <app id> --plan <plan file> [--from <folder>] [--window <weeks>] [--until <YYYY-MM-DD>] [--json]';
+
+/** The default report window, in ISO weeks, and the largest one `--window` accepts. */
+export const DEFAULT_WEEKS = 8;
+export const MAX_WEEKS = 104;
 
 /** Bad input from the person running the script. The CLI prints the message and exits 2. */
 export class InputError extends Error {
@@ -19,12 +26,31 @@ export class InputError extends Error {
 }
 
 const APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const VALUE_FLAGS = { '--from': 'a folder', '--plan': 'a file' };
+const VALUE_FLAGS = { '--from': 'a folder', '--plan': 'a file', '--window': 'a number of weeks', '--until': 'a date' };
+const WEEKS_RE = /^\d+$/;
 
-/** Parse `argv` into `{ app, plan, from, json }`. `from` is null when not given. */
+function parseWeeks(value) {
+  const weeks = WEEKS_RE.test(value) ? Number(value) : NaN;
+  if (!Number.isInteger(weeks) || weeks < 1 || weeks > MAX_WEEKS) {
+    throw new InputError(`--window must be a whole number of weeks from 1 to ${MAX_WEEKS}, not "${value}"\n${USAGE}`);
+  }
+  return weeks;
+}
+
+function parseUntil(value) {
+  const ms = parseDay(value);
+  if (ms === null) throw new InputError(`--until must be a date like 2026-12-18, not "${value}"\n${USAGE}`);
+  return ms;
+}
+
+/**
+ * Parse `argv` into `{ app, plan, from, weeks, untilMs, json }`. `from` is null when not given,
+ * `weeks` defaults to DEFAULT_WEEKS, and `untilMs` (the start of the window's last UTC day) is
+ * null when `--until` is not given.
+ */
 export function parseArgs(argv) {
   let app;
-  const values = { '--from': null, '--plan': null };
+  const values = { '--from': null, '--plan': null, '--window': null, '--until': null };
   let json = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -52,7 +78,14 @@ export function parseArgs(argv) {
     throw new InputError(`app id "${app}" must use only letters, digits, ".", "_" and "-", and start with a letter or digit`);
   }
   if (values['--plan'] === null) throw new InputError(`--plan is required\n${USAGE}`);
-  return { app, plan: values['--plan'], from: values['--from'], json };
+  return {
+    app,
+    plan: values['--plan'],
+    from: values['--from'],
+    weeks: values['--window'] === null ? DEFAULT_WEEKS : parseWeeks(values['--window']),
+    untilMs: values['--until'] === null ? null : parseUntil(values['--until']),
+    json,
+  };
 }
 
 /** The data home: `$FEATURE_TRACKING_HOME` when set (tests), else `~/.feature-tracking`. */

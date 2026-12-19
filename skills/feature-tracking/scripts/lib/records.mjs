@@ -5,23 +5,27 @@
  *
  * - A line that is not a valid v1 record is skipped and counted; a blank line is neither.
  * - A JSON object whose `v` is a whole number above the version this analysis knows is set aside
- *   and counted, and none of its other fields are read.
+ *   and counted once per distinct content, and none of its other fields are read.
  * - Records are de-duplicated by (`install`, `run`, `seq`), keeping the first read. A later
  *   record with that key and the same content is a duplicate; one with other content is a
  *   conflict.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseTimestamp } from './dates.mjs';
-import { ZipError, createBudget, readZip } from './zip.mjs';
+import { MAX_ENTRY_BYTES, ZipError, createBudget, readZip } from './zip.mjs';
 
 /** The newest record schema version this analysis reads. */
 export const KNOWN_VERSION = 1;
 
-/** How many conflicts the inbox result lists; the count covers them all. */
-export const MAX_CONFLICT_EXAMPLES = 50;
+/**
+ * The most items any list in the inbox result or the data notes holds (conflicts, unreadable
+ * files, newer schema versions, unknown events); counts always cover them all.
+ */
+export const MAX_LISTED = 50;
 
 const RUNTIMES = new Set(['tauri', 'electron', 'web']);
 
@@ -84,50 +88,94 @@ function isZip(name) {
   return name.toLowerCase().endsWith('.zip');
 }
 
+/** A list of at most MAX_LISTED items, with the total it was cut from. */
+function cappedList() {
+  return { count: 0, examples: [] };
+}
+
+function addCapped(list, item) {
+  list.count += 1;
+  if (list.examples.length < MAX_LISTED) list.examples.push(item);
+}
+
+/** A short, fixed-size fingerprint of a record's content, so `seen` never holds whole lines. */
+function fingerprint(raw) {
+  return crypto.createHash('sha256').update(canonical(raw)).digest('base64');
+}
+
 /**
  * Every `.jsonl` and `.zip` file under `folder`, at any depth, as paths relative to it with `/`
- * separators, in name order folder by folder. Links are not followed.
+ * separators, in name order folder by folder. Links are not followed. A subfolder that cannot be
+ * listed goes to `unreadable` (as `<path>/`) and the walk carries on; the inbox itself must list.
  */
-function inboxFiles(folder, rel = '') {
-  const entries = fs.readdirSync(path.join(folder, rel), { withFileTypes: true });
+function inboxFiles(folder, unreadable, readDir, rel = '') {
+  let entries;
+  try {
+    entries = readDir(path.join(folder, rel));
+  } catch (err) {
+    if (rel === '') throw err;
+    addCapped(unreadable, { file: `${rel}/`, reason: err.code ?? err.message });
+    return [];
+  }
   entries.sort((a, b) => byName(a.name, b.name));
   const out = [];
   for (const entry of entries) {
     const child = rel === '' ? entry.name : `${rel}/${entry.name}`;
-    if (entry.isDirectory()) out.push(...inboxFiles(folder, child));
+    if (entry.isDirectory()) out.push(...inboxFiles(folder, unreadable, readDir, child));
     else if (entry.isFile() && (isRunFile(entry.name) || isZip(entry.name))) out.push(child);
   }
   return out;
 }
 
+/** A file over the size limit: reported, never read. */
+class TooLarge extends Error {}
+
+function listDir(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true });
+}
+
 /**
  * Read every `.jsonl` run file under `folder` at any depth, and every one inside each `.zip`
- * export there, in name order. A zip that cannot be read, or that would pass the run's budget of
- * unpacked zip bytes (zip.mjs MAX_RUN_BYTES), is listed in `unreadable` with the reason, none of
- * its records are used, and the rest of the inbox is still read.
+ * export there, in name order. A subfolder that cannot be listed, a file that cannot be read or
+ * is larger than `maxFileBytes`, and a zip that cannot be read or would pass the run's budget
+ * of unpacked zip bytes (zip.mjs `MAX_RUN_BYTES`) are listed in `unreadable` with the reason;
+ * none of their records are used, and the rest of the inbox is still read.
  *
- * Returns `{ files, zips, records, skippedLines, newerSchema: { records, versions },
- * duplicates, conflicts: { count, examples }, unreadable: [{ file, reason }] }`, where `files`
- * counts run files read (on disk or in a zip), `records` holds each key's first record, and
- * `examples` lists at most MAX_CONFLICT_EXAMPLES conflicts as `{ install, run, seq, kept, dropped }`.
+ * Newer-schema records are counted once per distinct content, so the same export read twice
+ * does not count them twice; their other fields are never read.
+ *
+ * Returns `{ files, zips, records, skippedLines, newerSchema: { records, versions, moreVersions },
+ * duplicates, conflicts: { count, examples }, unreadable: { count, examples } }`, where `files`
+ * counts run files read (on disk or in a zip), `records` holds each key's first record,
+ * conflict examples are `{ install, run, seq, kept, dropped }`, unreadable examples are
+ * `{ file, reason }`, and every list holds at most MAX_LISTED items (`versions` the smallest,
+ * with `moreVersions` true when there were others).
+ *
+ * `options.maxFileBytes` and `options.readDir` exist for tests.
  */
-export function readInbox(folder) {
+export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, readDir = listDir } = {}) {
   const seen = new Map();
+  const newerSeen = new Set();
   const records = [];
   const newerVersions = new Set();
-  const unreadable = [];
-  const conflicts = { count: 0, examples: [] };
+  let moreVersions = false;
+  const unreadable = cappedList();
+  const conflicts = cappedList();
   let files = 0;
   let zips = 0;
   let skippedLines = 0;
-  let newerRecords = 0;
   let duplicates = 0;
 
-  /** Parse a run file's text into `[{ parsed, line, source }]`, one per non-blank line. */
+  /**
+   * Parse a run file's text into `[{ parsed, content, source }]`, one per non-blank line, where
+   * `content` fingerprints the line's JSON for a record or a newer-schema object.
+   */
   function parseText(text, source) {
     const out = [];
     for (const line of text.split(/\r?\n/)) {
-      if (line.trim() !== '') out.push({ parsed: parseLine(line), line, source });
+      if (line.trim() === '') continue;
+      const parsed = parseLine(line);
+      out.push({ parsed, content: parsed === null ? null : fingerprint(JSON.parse(line)), source });
     }
     return out;
   }
@@ -135,16 +183,18 @@ export function readInbox(folder) {
   /** Count one run file's parsed lines and keep each key's first record. */
   function take(lines) {
     files += 1;
-    for (const { parsed, line, source } of lines) {
+    for (const { parsed, content, source } of lines) {
       if (parsed === null) {
         skippedLines += 1;
       } else if (parsed.newerVersion !== undefined) {
-        newerRecords += 1;
-        newerVersions.add(parsed.newerVersion);
+        if (newerSeen.has(content)) continue;
+        newerSeen.add(content);
+        if (newerVersions.has(parsed.newerVersion)) continue;
+        if (newerVersions.size < MAX_LISTED) newerVersions.add(parsed.newerVersion);
+        else moreVersions = true;
       } else {
         const { record } = parsed;
         const key = JSON.stringify([record.install, record.run, record.seq]);
-        const content = canonical(JSON.parse(line));
         const first = seen.get(key);
         if (first === undefined) {
           seen.set(key, { content, source });
@@ -152,42 +202,41 @@ export function readInbox(folder) {
         } else if (first.content === content) {
           duplicates += 1;
         } else {
-          conflicts.count += 1;
-          if (conflicts.examples.length < MAX_CONFLICT_EXAMPLES) {
-            conflicts.examples.push({ install: record.install, run: record.run, seq: record.seq, kept: first.source, dropped: source });
-          }
+          addCapped(conflicts, { install: record.install, run: record.run, seq: record.seq, kept: first.source, dropped: source });
         }
       }
     }
   }
 
   const budget = createBudget();
-  for (const rel of inboxFiles(folder)) {
-    let bytes;
-    try {
-      bytes = fs.readFileSync(path.join(folder, rel));
-    } catch (err) {
-      unreadable.push({ file: rel, reason: err.code ?? err.message });
-      continue;
-    }
-    if (isRunFile(rel)) {
-      take(parseText(bytes.toString('utf8'), rel));
-      continue;
-    }
-    // A zip's run files are parsed one entry at a time but only taken once the whole archive
-    // has read cleanly, so a zip that fails part-way contributes nothing.
+  for (const rel of inboxFiles(folder, unreadable, readDir)) {
+    const file = path.join(folder, rel);
+    let lines = null;
     const staged = [];
     try {
-      for (const entry of readZip(bytes, isRunFile, budget)) {
-        staged.push(parseText(entry.data.toString('utf8'), `${rel}:${entry.name}`));
+      const { size } = fs.statSync(file);
+      if (size > maxFileBytes) throw new TooLarge(`larger than ${maxFileBytes} bytes`);
+      const bytes = fs.readFileSync(file);
+      if (isRunFile(rel)) {
+        lines = parseText(bytes.toString('utf8'), rel);
+      } else {
+        // A zip's run files are parsed one entry at a time but only taken once the whole
+        // archive has read cleanly, so a zip that fails part-way contributes nothing.
+        for (const entry of readZip(bytes, isRunFile, budget)) {
+          staged.push(parseText(entry.data.toString('utf8'), `${rel}:${entry.name}`));
+        }
       }
     } catch (err) {
-      if (!(err instanceof ZipError)) throw err;
-      unreadable.push({ file: rel, reason: err.message });
+      if (!(err instanceof ZipError || err instanceof TooLarge) && typeof err.code !== 'string') throw err;
+      addCapped(unreadable, { file: rel, reason: err.code ?? err.message });
       continue;
     }
-    zips += 1;
-    for (const lines of staged) take(lines);
+    if (lines !== null) {
+      take(lines);
+    } else {
+      zips += 1;
+      for (const entryLines of staged) take(entryLines);
+    }
   }
 
   return {
@@ -195,7 +244,11 @@ export function readInbox(folder) {
     zips,
     records,
     skippedLines,
-    newerSchema: { records: newerRecords, versions: [...newerVersions].sort((a, b) => a - b) },
+    newerSchema: {
+      records: newerSeen.size,
+      versions: [...newerVersions].sort((a, b) => a - b),
+      moreVersions,
+    },
     duplicates,
     conflicts,
     unreadable,

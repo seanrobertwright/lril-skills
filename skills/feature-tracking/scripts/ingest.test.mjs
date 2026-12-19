@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
+import { MAX_LISTED, readInbox } from './lib/records.mjs';
 import {
   FIXTURE_PLAN,
+  SKIP_WITHOUT_STRIPPING,
   inboxFor,
   jsonl,
   record,
@@ -17,14 +19,19 @@ import {
 
 const APP = 'demo-app';
 
+/** Ends the report window on a fixed day, so records dated December 2026 stay inside it. */
+const UNTIL = ['--until', '2026-12-18'];
+
 function analyseJson(home, extra = []) {
-  const result = runAnalyse([APP, '--plan', FIXTURE_PLAN, '--json', ...extra], { home });
+  const result = runAnalyse([APP, '--plan', FIXTURE_PLAN, '--json', ...UNTIL, ...extra], { home });
   assert.equal(result.status, 0, result.stderr);
   return splitJsonOutput(result.stdout);
 }
 
+/** A feature's adoption counts and rate, without its interval, bar and state. */
 function adoption(model, id) {
-  return model.features.find((f) => f.id === id).adoption;
+  const { adopters, eligible, rate } = model.features.find((f) => f.id === id).measures.adoption;
+  return { adopters, eligible, rate };
 }
 
 /** One run's records with explicit seq numbers. */
@@ -39,7 +46,7 @@ function dataNotes(html) {
   return html.slice(start, html.indexOf('</main>', start));
 }
 
-describe('ingestion: reading the inbox', () => {
+describe('ingestion: reading the inbox', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('reads a zip export', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -91,10 +98,10 @@ describe('ingestion: reading the inbox', () => {
       const { model } = analyseJson(home);
 
       assert.deepEqual(
-        model.inputs.unreadable.map((u) => u.file),
+        model.inputs.unreadable.examples.map((u) => u.file),
         ["broken & 'odd'.zip", 'sub/cut.zip'],
       );
-      for (const u of model.inputs.unreadable) assert.ok(u.reason.length > 0, 'each has a reason');
+      for (const u of model.inputs.unreadable.examples) assert.ok(u.reason.length > 0, 'each has a reason');
       assert.equal(model.inputs.zips, 1);
       assert.equal(model.inputs.records, 1);
       assert.deepEqual(adoption(model, 'export'), { adopters: 1, eligible: 1, rate: 1 });
@@ -119,7 +126,7 @@ describe('ingestion: reading the inbox', () => {
 
       const { model } = analyseJson(home);
 
-      assert.deepEqual(model.inputs.unreadable.map((u) => u.file), ['flipped.zip']);
+      assert.deepEqual(model.inputs.unreadable.examples.map((u) => u.file), ['flipped.zip']);
       assert.equal(model.inputs.records, 0);
     });
   });
@@ -139,7 +146,7 @@ describe('ingestion: reading the inbox', () => {
 
       const { model } = analyseJson(home);
 
-      assert.deepEqual(model.inputs.unreadable.map((u) => u.file), ['half.zip']);
+      assert.deepEqual(model.inputs.unreadable.examples.map((u) => u.file), ['half.zip']);
       assert.equal(model.inputs.zips, 0);
       assert.equal(model.inputs.files, 1);
       assert.equal(model.inputs.records, 1);
@@ -148,7 +155,7 @@ describe('ingestion: reading the inbox', () => {
   });
 });
 
-describe('ingestion: duplicates and conflicts', () => {
+describe('ingestion: duplicates and conflicts', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('counts the same export dropped twice once', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -220,7 +227,7 @@ describe('ingestion: duplicates and conflicts', () => {
   });
 });
 
-describe('ingestion: bad lines and newer schema', () => {
+describe('ingestion: bad lines and newer schema', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('skips and counts a truncated last line', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -232,6 +239,19 @@ describe('ingestion: bad lines and newer schema', () => {
 
       assert.equal(model.inputs.records, 2);
       assert.equal(model.inputs.skippedLines, 1);
+    });
+  });
+
+  it('counts a newer-v record read twice once', () => {
+    withTempDir((home) => {
+      const inbox = inboxFor(home, APP);
+      const entries = [{ name: 'e.jsonl', content: jsonl([{ v: 2, what: 'x' }, { v: 2, what: 'y' }]) }];
+      writeZip(path.join(inbox, 'usage.zip'), entries);
+      writeZip(path.join(inbox, 'usage (1).zip'), entries);
+
+      const { model } = analyseJson(home);
+
+      assert.deepEqual(model.inputs.newerSchema, { records: 2, versions: [2], moreVersions: false });
     });
   });
 
@@ -251,7 +271,7 @@ describe('ingestion: bad lines and newer schema', () => {
       const { model } = analyseJson(home);
 
       assert.equal(model.inputs.records, 1);
-      assert.deepEqual(model.inputs.newerSchema, { records: 2, versions: [2, 3] });
+      assert.deepEqual(model.inputs.newerSchema, { records: 2, versions: [2, 3], moreVersions: false });
       assert.equal(model.inputs.skippedLines, 3);
       assert.equal(model.people.active, 1);
       assert.deepEqual(adoption(model, 'share'), { adopters: 0, eligible: 1, rate: 0 });
@@ -262,7 +282,79 @@ describe('ingestion: bad lines and newer schema', () => {
   });
 });
 
-describe('ingestion: unknown events and data notes', () => {
+describe('ingestion: readInbox limits', () => {
+  it('lists a file over the size limit as unreadable without reading it, and reads the rest', () => {
+    withTempDir((dir) => {
+      writeRunFile(dir, 'big.jsonl', [record({ install: 'a', run: 'r1', seq: 1 }), record({ install: 'a', run: 'r1', seq: 2 })]);
+      writeRunFile(dir, 'small.jsonl', [record({ install: 'b', run: 'r2', seq: 1 })]);
+      const small = fs.statSync(path.join(dir, 'small.jsonl')).size;
+
+      const inbox = readInbox(dir, { maxFileBytes: small });
+
+      assert.deepEqual(inbox.unreadable.examples, [{ file: 'big.jsonl', reason: `larger than ${small} bytes` }]);
+      assert.equal(inbox.files, 1);
+      assert.equal(inbox.records.length, 1);
+    });
+  });
+
+  it('lists a subfolder it cannot open as unreadable and walks the rest', () => {
+    withTempDir((dir) => {
+      writeRunFile(path.join(dir, 'locked'), 'a.jsonl', [record({ install: 'a', run: 'r1', seq: 1 })]);
+      writeRunFile(path.join(dir, 'open'), 'b.jsonl', [record({ install: 'b', run: 'r2', seq: 1 })]);
+      const readDir = (where) => {
+        if (path.basename(where) === 'locked') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        return fs.readdirSync(where, { withFileTypes: true });
+      };
+
+      const inbox = readInbox(dir, { readDir });
+
+      assert.deepEqual(inbox.unreadable, { count: 1, examples: [{ file: 'locked/', reason: 'EACCES' }] });
+      assert.equal(inbox.records.length, 1);
+    });
+  });
+
+  it('caps the unreadable and newer-version lists, keeping full counts', () => {
+    withTempDir((dir) => {
+      const extra = 5;
+      for (let i = 0; i < MAX_LISTED + extra; i += 1) {
+        fs.writeFileSync(path.join(dir, `bad-${String(i).padStart(3, '0')}.zip`), 'not a zip');
+      }
+      writeRunFile(
+        dir,
+        'future.jsonl',
+        Array.from({ length: MAX_LISTED + extra }, (_, i) => ({ v: i + 2 })),
+      );
+
+      const inbox = readInbox(dir);
+
+      assert.equal(inbox.unreadable.count, MAX_LISTED + extra);
+      assert.equal(inbox.unreadable.examples.length, MAX_LISTED);
+      assert.equal(inbox.newerSchema.records, MAX_LISTED + extra);
+      assert.equal(inbox.newerSchema.versions.length, MAX_LISTED);
+      assert.equal(inbox.newerSchema.moreVersions, true);
+    });
+  });
+});
+
+describe('ingestion: unknown events and data notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
+  it('counts unknown events only in the window, while the data notes count every record read', () => {
+    withTempDir((home) => {
+      const inbox = inboxFor(home, APP);
+      writeRunFile(inbox, 'events.jsonl', [
+        record({ install: 'a', run: 'r1', seq: 1, name: 'export.cancelled' }),
+        // Long before the window.
+        record({ install: 'a', run: 'r0', seq: 1, ts: '2025-01-06T10:00:00.000Z', name: 'export.cancelled' }),
+        record({ install: 'a', run: 'r0', seq: 2, ts: '2025-01-06T10:00:00.000Z', name: 'old.thing' }),
+      ]);
+
+      const { model } = analyseJson(home);
+
+      assert.deepEqual(model.unknownEvents, [{ name: 'export.cancelled', count: 1 }]);
+      assert.equal(model.inputs.records, 3);
+      assert.equal(model.window.recordsOutside, 2);
+    });
+  });
+
   it('lists event names the plan does not declare, with their counts', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -309,9 +401,9 @@ describe('ingestion: unknown events and data notes', () => {
       const notes = dataNotes(fs.readFileSync(model.htmlPath, 'utf8'));
       assert.match(notes, /Run files read: 2/);
       assert.match(notes, /Zip exports read: 1/);
-      assert.match(notes, /Records read: 3/);
+      assert.match(notes, /Distinct records kept, after duplicates are dropped: 3/);
       assert.match(notes, /Dev records excluded: 1/);
-      assert.match(notes, /Unknown events: none/);
+      assert.match(notes, /Unknown events \(in the window; dev records excluded\): none/);
     });
   });
 

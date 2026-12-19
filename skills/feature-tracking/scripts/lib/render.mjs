@@ -1,6 +1,8 @@
 /**
  * The renderer: report model to a self-contained HTML report (no external assets, no
- * JavaScript) and to a short Markdown summary for chat.
+ * JavaScript) and to a short Markdown summary for chat. Each feature row shows its measures,
+ * counts first, and a verdict pill (solid when firm, dashed and "Leaning ..." when leaning) with
+ * its reasons.
  *
  * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
  * the inbox, so every value passes through esc(), every link through safeHref(), and the page
@@ -10,6 +12,7 @@
 import crypto from 'node:crypto';
 
 import { readableUtc, parseTimestamp } from './dates.mjs';
+import { MAX_LISTED } from './records.mjs';
 
 export function esc(value) {
   return String(value ?? '')
@@ -52,8 +55,13 @@ function percent(rate) {
 
 /** Adoption in words, such as `3 of 7 people (43%)`. */
 function adoptionText({ adopters, eligible, rate }) {
-  if (rate === null) return 'no active people';
+  if (rate === null) return 'no eligible people';
   return `${adopters} of ${count(eligible, 'person', 'people')} (${percent(rate)})`;
+}
+
+function windowText({ weeks, from, to, recordsOutside }) {
+  const outside = recordsOutside > 0 ? `, ${count(recordsOutside, 'record')} outside it left out` : '';
+  return `the ${count(weeks, 'ISO week')} from ${from} to ${to}${outside}`;
 }
 
 function periodText(period) {
@@ -74,19 +82,86 @@ th { font-size: .85rem; color: #59636e; font-weight: 600; }
 .events { display: block; color: #59636e; font-size: .85rem; }
 .count { font-variant-numeric: tabular-nums; }
 .empty { color: #59636e; font-style: italic; }
+.measure span { display: block; }
+.range, .bar { color: #59636e; font-size: .85rem; }
+.misses .bar { color: #cf222e; }
+.borderline .bar { color: #9a6700; }
+.meets .bar { color: #1a7f37; }
+.pill { display: inline-block; padding: .1rem .6rem; border: 2px solid; border-radius: 999px; font-size: .85rem; font-weight: 600; color: #fff; white-space: nowrap; }
+.pill.keep { background: #1a7f37; border-color: #1a7f37; }
+.pill.improve { background: #9a6700; border-color: #9a6700; }
+.pill.cut { background: #cf222e; border-color: #cf222e; }
+.pill.not-enough-data { background: #59636e; border-color: #59636e; }
+.pill.leaning { background: transparent; border-style: dashed; }
+.pill.leaning.keep { color: #1a7f37; }
+.pill.leaning.improve { color: #9a6700; }
+.pill.leaning.cut { color: #cf222e; }
+.reason { display: block; margin-top: .25rem; }
+.note { display: block; color: #59636e; font-size: .85rem; }
 `;
 
+const VERDICT_LABELS = { keep: 'Keep', improve: 'Improve', cut: 'Cut', 'not-enough-data': 'Not enough data' };
+
+/** A verdict's pill text: `Keep`, or `Leaning keep` when it rests on a borderline measure. */
+function verdictLabel({ kind, leaning }) {
+  const label = VERDICT_LABELS[kind];
+  return leaning ? `Leaning ${label.toLowerCase()}` : label;
+}
+
+const STATE_TEXT = { meets: 'meets its bar', borderline: 'borderline', misses: 'misses its bar' };
+
+/** A frequency to at most one decimal place. */
+function decimal(value) {
+  return String(Math.round(value * 10) / 10);
+}
+
+/** The lines of one rate cell: counts first, then the 90% range, the bar and the state. */
+function rateLines(m, k, n, noData) {
+  if (m.state === 'not-judged') return [['empty', 'not judged']];
+  if (m.state === 'no-data') return [['empty', noData]];
+  return [
+    ['count', `${k} of ${n} (${percent(m.rate)})`],
+    ['range', `90% range ${percent(m.interval.low)}–${percent(m.interval.high)}`],
+    ['bar', `bar ${percent(m.bar)}, ${STATE_TEXT[m.state]}`],
+  ];
+}
+
+function frequencyLines(m) {
+  if (m.state === 'no-data') return [['empty', 'no adopters']];
+  const value = ['count', `${decimal(m.value)} uses per active week`];
+  if (m.state === 'not-judged') return [value, ['empty', 'not judged']];
+  return [value, ['bar', `bar ${decimal(m.bar)}, ${STATE_TEXT[m.state]}`]];
+}
+
+function cell(lines, state) {
+  const body = lines.map(([cls, text]) => `<span class="${cls}">${esc(text)}</span>`).join('');
+  return `<td class="measure ${esc(state)}">${body}</td>`;
+}
+
+function verdictCell({ verdict }) {
+  const style = verdict.leaning ? 'leaning' : 'firm';
+  const pill = `<span class="pill ${esc(verdict.kind)} ${style}">${esc(verdictLabel(verdict))}</span>`;
+  const reasons = verdict.reasons.map((r) => `<span class="reason">${esc(r)}</span>`).join('');
+  const borderline =
+    verdict.borderline.length > 0 ? `<span class="note">Borderline: ${esc(verdict.borderline.join(', '))}</span>` : '';
+  return `<td>${pill}${reasons}${borderline}</td>`;
+}
+
 function featureRow(f) {
+  const { adoption, retention, frequency, completion } = f.measures;
   return `<tr>
-<td><span class="id">${esc(f.id)}</span><span class="desc">${esc(f.description)}</span><span class="events">Added in ${esc(f.added)}. Events: ${f.events.map(esc).join(', ')}</span></td>
-<td class="count">${esc(adoptionText(f.adoption))}</td>
+<td><span class="id">${esc(f.id)}</span><span class="desc">${esc(f.description)}</span><span class="events">${esc(
+    `${f.tier} tier. ${count(f.eligible, 'person', 'people')} eligible, ${count(f.exposureDays, 'day')} of exposure. Added in ${f.added}.`,
+  )} Events: ${f.events.map(esc).join(', ')}</span></td>
+${cell(rateLines(adoption, adoption.adopters, adoption.eligible, 'no eligible people'), adoption.state)}
+${cell(rateLines(retention, retention.retained, retention.adopters, 'no adopters'), retention.state)}
+${cell(frequencyLines(frequency), frequency.state)}
+${cell(rateLines(completion, completion.finishes, completion.starts, 'no starts'), completion.state)}
+${verdictCell(f)}
 </tr>`;
 }
 
-/** How many unknown events and conflicts the data notes list before summing up the rest. */
-export const MAX_LISTED = 50;
-
-/** A capped `<ul>` of `items` (already HTML), with a closing "and N more" when cut short. */
+/** A `<ul>` of `items` (already HTML, already capped), with a closing "and N more" when cut short. */
 function cappedList(items, total) {
   const more = total - items.length;
   const tail = more > 0 ? `\n<li>and ${esc(more)} more</li>` : '';
@@ -97,30 +172,29 @@ function cappedList(items, total) {
 function dataNotes(model) {
   const { inputs, unknownEvents } = model;
   const { newerSchema, conflicts, unreadable } = inputs;
-  const versions = newerSchema.versions.length > 0 ? ` (v${newerSchema.versions.map(esc).join(', v')})` : '';
+  const versionList = newerSchema.versions.map((v) => `v${esc(v)}`).join(', ');
+  const versions = versionList === '' ? '' : ` (${versionList}${newerSchema.moreVersions ? ' and others' : ''})`;
   const unreadableItem =
-    unreadable.length === 0
-      ? '<li>Files that could not be read: none</li>'
-      : `<li>Files that could not be read, so none of their records are used:\n${cappedList(
-          unreadable.map((u) => `<span class="id">${esc(u.file)}</span>: ${esc(u.reason)}`),
-          unreadable.length,
+    unreadable.count === 0
+      ? '<li>Files and folders that could not be read: none</li>'
+      : `<li>Files and folders that could not be read, so none of their records are used: ${esc(unreadable.count)}\n${cappedList(
+          unreadable.examples.map((u) => `<span class="id">${esc(u.file)}</span>: ${esc(u.reason)}`),
+          unreadable.count,
         )}</li>`;
   const conflictItem =
     conflicts.count === 0
       ? '<li>Conflicting duplicates (same install, run and seq, other content; the first read is kept): 0</li>'
       : `<li>Conflicting duplicates (same install, run and seq, other content; the first read is kept): ${esc(conflicts.count)}\n${cappedList(
-          conflicts.examples
-            .slice(0, MAX_LISTED)
-            .map(
-              (c) =>
-                `install <span class="id">${esc(c.install)}</span>, run <span class="id">${esc(c.run)}</span>, seq ${esc(c.seq)}: kept <span class="id">${esc(c.kept)}</span>, dropped <span class="id">${esc(c.dropped)}</span>`,
-            ),
+          conflicts.examples.map(
+            (c) =>
+              `install <span class="id">${esc(c.install)}</span>, run <span class="id">${esc(c.run)}</span>, seq ${esc(c.seq)}: kept <span class="id">${esc(c.kept)}</span>, dropped <span class="id">${esc(c.dropped)}</span>`,
+          ),
           conflicts.count,
         )}</li>`;
   const unknownItem =
     unknownEvents.length === 0
-      ? '<li>Unknown events: none</li>'
-      : `<li>Unknown events (names the plan does not declare, with their record counts):\n${cappedList(
+      ? '<li>Unknown events (in the window; dev records excluded): none</li>'
+      : `<li>Unknown events (names the plan does not declare, with their record counts, among records in the window; dev records excluded):\n${cappedList(
           unknownEvents.slice(0, MAX_LISTED).map((u) => `<span class="id">${esc(u.name)}</span>: ${esc(u.count)}`),
           unknownEvents.length,
         )}</li>`;
@@ -129,7 +203,7 @@ function dataNotes(model) {
 <li>Inbox read: <span class="id">${esc(inputs.folder)}</span></li>
 <li>Run files read: ${esc(inputs.files)}</li>
 <li>Zip exports read: ${esc(inputs.zips)}</li>
-<li>Records read: ${esc(inputs.records)}</li>
+<li>Distinct records kept, after duplicates are dropped: ${esc(inputs.records)}</li>
 <li>Exact duplicates dropped: ${esc(inputs.duplicates)}</li>
 ${conflictItem}
 <li>Lines skipped (unparsable, or not a valid record): ${esc(inputs.skippedLines)}</li>
@@ -159,14 +233,14 @@ export function renderHtml(model) {
 <body>
 <header>
 <h1>Feature tracking: ${esc(model.app)}</h1>
-<p class="meta">Records from ${esc(periodText(model.period))}. Generated ${esc(readableUtc(parseTimestamp(model.generatedAt)))}.</p>
+<p class="meta">Window: ${esc(windowText(model.window))}. Records from ${esc(periodText(model.period))}. Generated ${esc(readableUtc(parseTimestamp(model.generatedAt)))}.</p>
 <p class="meta">${esc(count(people.active, 'person', 'people'))} active on ${esc(count(people.installs, 'install'))}. ${esc(count(inputs.records, 'record'))} read from ${esc(count(inputs.files, 'file'))}. Dev builds are excluded. <a href="${esc(notesHref)}">Data notes</a></p>
 </header>
 <main>
-<h2>Adoption</h2>
-<p class="meta">Adoption is the people who used a feature out of everyone active. A person is counted by their user label when the app sets one, and by install otherwise.</p>
+<h2>Features</h2>
+<p class="meta">A person is eligible for a feature from their first record on a version at or above the one that added it, and is counted by their user label when the app sets one, and by install otherwise. Adoption is eligible people who used the feature. Retention is adopters who used it again in a later week. Frequency is the median uses per active week among adopters. Completion is finishes out of starts. Each rate shows its 90% range; a measure is borderline when that range straddles its bar, or for frequency when it is within 25% of its bar. A verdict resting on a borderline measure is leaning.</p>
 <table>
-<thead><tr><th scope="col">Feature</th><th scope="col">Adoption</th></tr></thead>
+<thead><tr><th scope="col">Feature</th><th scope="col">Adoption</th><th scope="col">Retention</th><th scope="col">Frequency</th><th scope="col">Completion</th><th scope="col">Verdict</th></tr></thead>
 <tbody>
 ${rows}
 </tbody>
@@ -194,7 +268,12 @@ export function renderMarkdown(model, htmlPath) {
       `${count(people.active, 'person', 'people')} active on ${count(people.installs, 'install')}, ` +
         `${count(inputs.records, 'record')} from ${count(inputs.files, 'file')}. Dev builds are excluded.`,
     );
-    lines.push('', ...model.features.map((f) => `- ${code(f.id)}: ${adoptionText(f.adoption)}`));
+    lines.push(
+      '',
+      ...model.features.map(
+        (f) => `- ${code(f.id)}: ${adoptionText(f.measures.adoption)} used it. ${verdictLabel(f.verdict)}: ${f.verdict.reasons.join(' ')}`,
+      ),
+    );
   }
   if (inputs.skippedLines > 0) lines.push('', `${count(inputs.skippedLines, 'line')} skipped as unparsable or not valid records.`);
   lines.push('', `Report: ${htmlPath}`);
