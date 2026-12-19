@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { setupTrackingMain } from '../templates/electron/main.ts';
+import { setupTrackingMain, trustOrigins } from '../templates/electron/main.ts';
 import { exposeTracking } from '../templates/electron/preload.ts';
 import { startRendererTracking } from '../templates/electron/renderer.ts';
 import { isV1Record } from './v1-format.mjs';
@@ -51,9 +51,7 @@ function fakeElectron({ isPackaged = true, frameUrl = TRUSTED_URL } = {}) {
 }
 
 /** The app's own check: only frames loaded from the app's bundled pages are trusted. */
-function isTrustedSender(event) {
-  return typeof event?.senderFrame?.url === 'string' && event.senderFrame.url.startsWith('app://main/');
-}
+const isTrustedSender = trustOrigins('app://main');
 
 function launch(options = {}) {
   const electron = fakeElectron(options);
@@ -105,6 +103,32 @@ describe('renderer to main-process writer', () => {
     }
   });
 
+  it('gives records from several windows unique seq numbers in one run', async () => {
+    const electron = fakeElectron();
+    const main = setupTrackingMain({ app: electron.app, ipcMain: electron.ipcMain, isTrustedSender, os: 'windows 11' });
+    const windows = [];
+    for (let n = 0; n < 2; n += 1) {
+      const world = {};
+      exposeTracking({ contextBridge: { exposeInMainWorld: (key, api) => (world[key] = api) }, ipcRenderer: electron.ipcRenderer });
+      windows.push(await startRendererTracking({ bridge: world.featureTracking, enabled: () => true }));
+    }
+    for (let i = 0; i < 3; i += 1) {
+      windows[0].track('export.started', { format: 'pdf' });
+      windows[1].track('app.opened');
+    }
+    const records = logRecords();
+    assert.equal(records.length, 6);
+    assert.deepEqual(
+      records.map((r) => r.seq),
+      [1, 2, 3, 4, 5, 6],
+    );
+    assert.ok(records.every((r) => r.run === main.session.run && r.install === main.session.install));
+    assert.deepEqual(
+      records.map((r) => r.name),
+      ['export.started', 'app.opened', 'export.started', 'app.opened', 'export.started', 'app.opened'],
+    );
+  });
+
   it('marks records from an unpackaged (development) build as dev', async () => {
     const { bridge } = launch({ isPackaged: false });
     (await startRendererTracking({ bridge, enabled: () => true })).track('app.opened');
@@ -146,17 +170,36 @@ describe('the IPC boundary', () => {
     assert.equal(existsSync(main.writer.currentFile()), false);
   });
 
-  it('rejects a record for another install or run', async () => {
-    const { bridge, ipcRenderer, errors, main } = launch();
-    const tracker = await startRendererTracking({ bridge, enabled: () => true });
-    tracker.track('app.opened');
-    const [good] = logRecords();
-    ipcRenderer.send('feature-tracking:append', { ...good, seq: 2, run: '99999999-9999-4999-8999-999999999999' });
-    ipcRenderer.send('feature-tracking:append', { ...good, seq: 3, install: '99999999-9999-4999-8999-999999999999' });
-    assert.equal(errors.length, 2);
-    assert.match(errors[0], /this run/);
-    assert.equal(logRecords().length, 1);
-    assert.equal(main.session.run, good.run);
+  it("stamps install, run, app, os, runtime and dev from main's own session, ignoring the renderer's", async () => {
+    const { ipcRenderer, errors, main } = launch();
+    const forged = {
+      v: 1,
+      ts: '2026-12-18T09:00:00.000Z',
+      seq: 99,
+      name: 'export.finished',
+      props: { format: 'pdf' },
+      install: '99999999-9999-4999-8999-999999999999',
+      run: '88888888-8888-4888-8888-888888888888',
+      app: '9.9.9',
+      os: 'plan9',
+      runtime: 'web',
+      dev: true,
+      user: 'sam',
+    };
+    ipcRenderer.send('feature-tracking:append', forged);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(logRecords(), [
+      {
+        ...forged,
+        seq: 1,
+        install: main.session.install,
+        run: main.session.run,
+        app: '0.4.0',
+        os: 'windows 11',
+        runtime: 'electron',
+        dev: false,
+      },
+    ]);
   });
 
   it('refuses the session to a frame the app does not trust', async () => {
@@ -227,5 +270,47 @@ describe('the IPC boundary', () => {
     await main.writer.markSent(batch);
     const names = readZip(await main.writer.export()).map((e) => e.name).sort();
     assert.deepEqual(names, [`events-2026-12-18-${main.session.run}.jsonl`, `sent/${batch.id}`]);
+  });
+});
+
+describe('trustOrigins', () => {
+  const event = (url) => ({ senderFrame: { url } });
+
+  it('accepts a frame whose origin equals one of the given origins', () => {
+    const check = trustOrigins('app://main', 'http://localhost:5173');
+    assert.equal(check(event('app://main/index.html')), true);
+    assert.equal(check(event('app://main/settings/#tab')), true);
+    assert.equal(check(event('http://localhost:5173/')), true);
+  });
+
+  it('compares whole origins, never prefixes', () => {
+    const check = trustOrigins('app://main', 'http://localhost:5173');
+    for (const url of [
+      'app://main.evil/index.html',
+      'app://mainx/',
+      'https://app/main',
+      'http://localhost:5174/',
+      'https://localhost:5173/',
+      'http://localhost:5173.evil.example/',
+      'file:///C:/app/index.html',
+      'about:blank',
+      'not a url',
+    ]) {
+      assert.equal(check(event(url)), false, url);
+    }
+  });
+
+  it('refuses an event with no frame or no URL', () => {
+    const check = trustOrigins('app://main');
+    assert.equal(check({}), false);
+    assert.equal(check({ senderFrame: null }), false);
+    assert.equal(check(undefined), false);
+  });
+
+  it('rejects origins it cannot compare', () => {
+    assert.throws(() => trustOrigins(), /at least one origin/);
+    for (const origin of ['', 'not a url', 'file:///C:/app/index.html', 'about:blank']) {
+      assert.throws(() => trustOrigins(origin), /not an origin/, origin);
+    }
   });
 });

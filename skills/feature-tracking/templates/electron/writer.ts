@@ -7,6 +7,9 @@
  *   UTC date the run started. At the size cap a new part starts: `events-<date>-<run id>.part2.jsonl`,
  *   then `.part3`, and so on. A record is never split across parts; a record larger than the cap
  *   gets a part of its own.
+ * - The writer owns `seq`: it stamps every record with its own per-run count, starting at 1, and
+ *   ignores the `seq` it was given. Any number of windows or trackers feeding one writer therefore
+ *   produce unique (`install`, `run`, `seq`) keys.
  * - Each record is one write of one line to a file opened in append mode, so a crash costs at
  *   most the last half-written line.
  * - `currentFile()` is the part being written. Every other run file in the folder is finished.
@@ -69,6 +72,7 @@ export function createRunWriter(options: RunWriterOptions): RunWriter {
   let part = 1;
   let fd: number | null = null;
   let size = 0;
+  let seq = 0;
 
   const fileName = () => (part === 1 ? `${stem}.jsonl` : `${stem}.part${part}.jsonl`);
   const currentFile = () => join(dir, fileName());
@@ -89,14 +93,15 @@ export function createRunWriter(options: RunWriterOptions): RunWriter {
   }
 
   function append(record: LogRecord): void {
-    const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
-    open();
+    const line = Buffer.from(`${JSON.stringify({ ...record, seq: seq + 1 })}\n`, 'utf8');
+    let target = open();
     if (size > 0 && size + line.length > maxBytes) {
       close();
       part += 1;
-      open();
+      target = open();
     }
-    writeSync(open(), line);
+    writeSync(target, line);
+    seq += 1;
     size += line.length;
   }
 

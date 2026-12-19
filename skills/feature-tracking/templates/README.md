@@ -1,6 +1,7 @@
 # Logger templates
 
-The source `/feature-tracking setup` copies into an app. The app owns its copy: there is no
+The logger source an app copies in. The planned `/feature-tracking setup` mode will copy these
+files into an app; until it exists, copy them by hand. The app owns its copy: there is no
 package to install.
 
 | File | Runs in | What it does |
@@ -25,8 +26,19 @@ The templates import each other with `.ts` extensions. The app's `tsconfig.json`
 
 Renderers reach the writer through two IPC channels only: the run's session and `append`. The
 main process refuses a message on either unless the app's `isTrustedSender(event)` accepts its
-sender, for example by checking `event.senderFrame.url` against the app's own origin. Every
-record must also parse as a v1 record and carry this run's install and run ids.
+sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
+
+```ts
+setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') });
+```
+
+It compares the origin of `event.senderFrame.url` with each given origin for equality, never by
+prefix. Pages loaded from `file:` have no origin to compare, so serve them from a custom
+protocol or write your own check.
+
+Every record must parse as a v1 record. The main process keeps only its `ts`, `name`, `props`
+and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own session,
+and the writer stamps `seq`.
 
 Listing, moving and exporting run files are not on IPC. The "Export usage data" menu item and
 any later uploader run in the main process and call the `writer` that `setupTrackingMain`
@@ -43,15 +55,16 @@ The first line of every template file is its template version header:
 ```
 
 `<path>` is the file's path inside this folder, such as `electron/writer.ts`. `<version>` is a
-positive integer, raised whenever the file changes in a way an app's copy should pick up. Setup
-compares the header of an app's copy with the header here to tell when the copy is out of date.
+positive integer, raised whenever the file changes in a way an app's copy should pick up. The
+planned setup mode will compare the header of an app's copy with the header here to tell when
+the copy is out of date.
 The header version is separate from the record format version `v`.
 
-## One tracker per run
+## Sequence numbers
 
-`seq` counts records per tracker, and the analysis treats (`install`, `run`, `seq`) as a
-record's key. Start one tracker per run. In an Electron app with more than one window, track
-from one window only.
+The analysis treats (`install`, `run`, `seq`) as a record's key. In Electron the main-process
+writer owns `seq`: it stamps every record with its own per-run count and ignores the number a
+window's tracker sent, so any number of windows can track in one run.
 
 ## Checking the types
 
@@ -70,6 +83,6 @@ No output and exit code 0 mean the types hold.
 ## Shared run-file fixture
 
 `template-tests/fixtures/` holds a run file in the v1 record format. The fixture test checks
-that the Electron writer writes exactly these bytes for the same records. The analyse script's
-tests are to read the same file, so that a file the writer produces is known to be one the
-analyse script reads.
+that the Electron writer writes exactly these bytes for the same records.
+`template-tests/analyse-crosscheck.test.mjs` runs the real analyse script over the same file,
+and over a run file the core and writer produce in the test, and checks every record is read.

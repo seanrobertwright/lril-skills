@@ -8,8 +8,11 @@
  *
  * Renderers get two IPC channels only: `session` and `append`. Every message on them must come
  * from a sender `isTrustedSender` accepts; any other is refused (and, for `append`, reported to
- * `onError`). Every record is parsed as a v1 record and must carry this run's install and run ids;
- * anything else is refused and reported. Undeclared event names are kept.
+ * `onError`). Every record is parsed as a v1 record; anything else is refused and reported.
+ * Undeclared event names are kept. The main process trusts only the record's `ts`, `name`,
+ * `props` and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own
+ * session, and the writer stamps `seq`, so a renderer cannot pose as another run or mark its
+ * records as a development build's.
  *
  * `finished`, `markSent` and `export` are not on IPC. The export menu item and any later uploader
  * run in the main process and call the returned `writer` directly.
@@ -68,6 +71,45 @@ function describeOs(): string {
   return `${PLATFORM_NAMES[process.platform] ?? process.platform} ${release()}`;
 }
 
+/**
+ * The origin of `url` as `scheme://host[:port]`, or null when it has none. Node's URL gives a
+ * custom scheme such as `app://main` the opaque origin `null`, so for those the scheme and host
+ * are used. A URL with no host (`file:`, `data:`, `about:blank`) has no origin.
+ */
+function originOf(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== 'null') return parsed.origin;
+  return parsed.host ? `${parsed.protocol}//${parsed.host}` : null;
+}
+
+/**
+ * An `isTrustedSender` check that accepts a message only when its frame's URL has exactly one of
+ * `origins` as its origin, for example `trustOrigins('app://main', 'http://localhost:5173')`.
+ * Origins are compared whole, by equality, never by prefix. Each origin needs a host: `file:`
+ * pages have no origin to compare, so an app that loads `file:` pages should serve them from a
+ * custom protocol instead, or write its own check.
+ */
+export function trustOrigins(...origins: string[]): (event: IpcEvent) => boolean {
+  if (origins.length === 0) throw new TypeError('feature-tracking: trustOrigins needs at least one origin');
+  const allowed = new Set<string>();
+  for (const origin of origins) {
+    const parsed = typeof origin === 'string' ? originOf(origin) : null;
+    if (parsed === null) throw new TypeError(`feature-tracking: not an origin with a host: ${JSON.stringify(origin)}`);
+    allowed.add(parsed);
+  }
+  return (event) => {
+    const url = event?.senderFrame?.url;
+    if (typeof url !== 'string') return false;
+    const origin = originOf(url);
+    return origin !== null && allowed.has(origin);
+  };
+}
+
 function fileStore(path: string): InstallIdStore {
   return {
     read: () => (existsSync(path) ? readFileSync(path, 'utf8').trim() : null),
@@ -113,10 +155,15 @@ export function setupTrackingMain(options: TrackingMainOptions): { session: Sess
     try {
       checkSender(event);
       const record = parseRecord(value);
-      if (record.install !== session.install || record.run !== session.run) {
-        throw new Error('feature-tracking: record is not from this run');
-      }
-      writer.append(record);
+      writer.append({
+        ...record,
+        install: session.install,
+        run: session.run,
+        app: session.app,
+        os: session.os,
+        runtime: session.runtime,
+        dev: session.dev,
+      });
     } catch (error) {
       onError(error);
     }

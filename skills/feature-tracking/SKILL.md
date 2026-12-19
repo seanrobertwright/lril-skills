@@ -93,3 +93,20 @@ export const plan = {
   },
 } as const;
 ```
+
+## Logger templates
+
+`templates/` holds the logger an app copies in: the TypeScript `track()` core and the Electron
+main-process writer. [templates/README.md](templates/README.md) describes each file, the
+template version header, and the IPC trust rules.
+
+`track()` is typed from the tracking plan, so an undeclared event, wrong props, or a retired
+feature fail to compile. A type fixture proves it, outside `npm test`. Run it from the repo root
+(it fetches TypeScript with `npx`):
+
+```sh
+npx -p typescript tsc -p skills/feature-tracking/template-tests/types
+```
+
+No output and exit code 0 mean the types hold. See
+[Checking the types](templates/README.md#checking-the-types).

@@ -8,8 +8,8 @@ import { createRunWriter } from '../templates/electron/writer.ts';
 import { v1Problem } from './v1-format.mjs';
 
 /**
- * The shared run-file fixture. The analyse script's tests are to read this same file, so that a
- * file the writer produces is known to be one the analyse script reads.
+ * The shared run-file fixture. `analyse-crosscheck.test.mjs` runs the analyse script over this
+ * same file, so a file the writer produces is known to be one the analyse script reads.
  */
 const RUN = '8d41c0de-5b7a-4c1e-9f00-2a6b3c4d5e6f';
 const FIXTURE_NAME = `events-2026-12-18-${RUN}.jsonl`;

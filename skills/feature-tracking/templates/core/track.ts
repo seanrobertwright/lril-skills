@@ -249,8 +249,10 @@ function flatProps(props: unknown): LogRecord['props'] {
 }
 
 /**
- * Makes the run's tracker. `seq` starts at 1 and counts the records handed to the sink in this
- * run; calls made while tracking is off do not use a number. Use one tracker per run.
+ * Makes a tracker. Its `seq` starts at 1 and counts the records it hands to the sink; calls made
+ * while tracking is off do not use a number. A writer that several trackers share (the Electron
+ * main-process writer) stamps its own per-run `seq` over this one, so keys stay unique across
+ * windows.
  */
 export function createTracker<P extends Plan = Plan>(options: TrackerOptions): Tracker<P> {
   checkSession(options.session);

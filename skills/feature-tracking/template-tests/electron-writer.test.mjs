@@ -69,6 +69,16 @@ describe('run files', () => {
     assert.ok(parsed.every(isV1Record));
   });
 
+  it('stamps its own per-run seq on every record, ignoring the seq it was given', () => {
+    const w = writer();
+    w.append(record(7));
+    w.append(record(7));
+    w.append(record(1));
+    w.close();
+    const seqs = lines(snapshot()[`events-2026-12-18-${RUN_A}.jsonl`]).map((line) => JSON.parse(line).seq);
+    assert.deepEqual(seqs, [1, 2, 3]);
+  });
+
   it('gives a second run its own file', () => {
     const a = writer(RUN_A);
     a.append(record(1, RUN_A));
