@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
 
-import { COMMANDS, createInvokeSink, startWebviewTracking } from '../templates/tauri/webview.ts';
+// The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
+const { COMMANDS, createInvokeSink, startWebviewTracking } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/tauri/webview.ts');
+
 
 /**
  * The Tauri webview side: a tracker whose `Sink` sends each record to the Rust writer over
@@ -33,7 +36,7 @@ function fakeInvoke({ session = SESSION, failAppend = null } = {}) {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-describe('Tauri webview tracking', () => {
+describe('Tauri webview tracking', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('uses exactly the two command names the Rust side registers', () => {
     assert.deepEqual({ ...COMMANDS }, { session: 'feature_tracking_session', append: 'feature_tracking_append' });
   });

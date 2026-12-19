@@ -334,6 +334,20 @@ describe('ingestion: readInbox limits', () => {
       assert.equal(inbox.newerSchema.moreVersions, true);
     });
   });
+
+  it('keeps the smallest newer versions, whatever order they are read in', () => {
+    withTempDir((dir) => {
+      const extra = 5;
+      const total = MAX_LISTED + extra;
+      // Largest first, so keeping the first read would keep the wrong ones.
+      writeRunFile(dir, 'future.jsonl', Array.from({ length: total }, (_, i) => ({ v: total + 1 - i })));
+
+      const inbox = readInbox(dir);
+
+      assert.deepEqual(inbox.newerSchema.versions, Array.from({ length: MAX_LISTED }, (_, i) => i + 2));
+      assert.equal(inbox.newerSchema.moreVersions, true);
+    });
+  });
 });
 
 describe('ingestion: unknown events and data notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {

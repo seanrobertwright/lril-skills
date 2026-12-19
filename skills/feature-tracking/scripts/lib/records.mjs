@@ -166,6 +166,21 @@ export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, readDir = li
   let skippedLines = 0;
   let duplicates = 0;
 
+  /** Keep the MAX_LISTED smallest newer versions seen, noting when any other was dropped. */
+  function keepSmallest(version) {
+    if (newerVersions.has(version)) return;
+    if (newerVersions.size < MAX_LISTED) {
+      newerVersions.add(version);
+      return;
+    }
+    moreVersions = true;
+    const largest = Math.max(...newerVersions);
+    if (version < largest) {
+      newerVersions.delete(largest);
+      newerVersions.add(version);
+    }
+  }
+
   /**
    * Parse a run file's text into `[{ parsed, content, source }]`, one per non-blank line, where
    * `content` fingerprints the line's JSON for a record or a newer-schema object.
@@ -189,9 +204,7 @@ export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, readDir = li
       } else if (parsed.newerVersion !== undefined) {
         if (newerSeen.has(content)) continue;
         newerSeen.add(content);
-        if (newerVersions.has(parsed.newerVersion)) continue;
-        if (newerVersions.size < MAX_LISTED) newerVersions.add(parsed.newerVersion);
-        else moreVersions = true;
+        keepSmallest(parsed.newerVersion);
       } else {
         const { record } = parsed;
         const key = JSON.stringify([record.install, record.run, record.seq]);

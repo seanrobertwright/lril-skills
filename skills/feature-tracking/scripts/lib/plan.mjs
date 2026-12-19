@@ -4,7 +4,10 @@
  *
  * This checks each feature: a non-empty description, an `added` version like `1.2.3`, at least
  * one event, no dot in a feature or event id (an event's full name is `<feature>.<event>`), and no
- * key it does not know. It checks the optional fields:
+ * key it does not know. It also refuses what the writers would refuse in every record of an
+ * event (`RECORD_LIMITS` in `limits.mjs`): whitespace in a feature or event id, a full name longer
+ * than `nameLength`, more than `propsKeys` props, a prop key longer than `propKeyLength`, and a
+ * listed prop value longer than `stringPropLength`. It checks the optional fields:
  *
  * - `retired`: the version a feature was retired in, like `1.2.3`, later than `added`
  * - `formerly`, on a feature or an event: its past ids or names, and the conflicts between them
@@ -24,17 +27,21 @@ import { pathToFileURL } from 'node:url';
 
 import { buildNames } from './aliases.mjs';
 import { InputError } from './args.mjs';
+import { RECORD_LIMITS } from './limits.mjs';
 import { COMPLETION_BAR, DEFAULT_TIER, TIERS, TIER_BARS } from './verdict.mjs';
 import { atLeast } from './versions.mjs';
 
 /** The Node versions where type stripping is on by default. */
 export const TYPE_STRIPPING_NODE = 'Node.js 22.18 or newer (23.6 or newer on the 23 line)';
 
-/** Throw an InputError unless this Node strips TypeScript types, which loading the plan needs. */
-export function requireTypeStripping(features = process.features, version = process.version) {
+/**
+ * Throw an InputError unless this Node strips TypeScript types, which loading the plan needs.
+ * `script` names the calling script (`analyse` or `check-plan`) in the message.
+ */
+export function requireTypeStripping(script, features = process.features, version = process.version) {
   if (!features?.typescript) {
     throw new InputError(
-      `feature-tracking analyse needs ${TYPE_STRIPPING_NODE} with TypeScript type stripping on, ` +
+      `feature-tracking ${script} needs ${TYPE_STRIPPING_NODE} with TypeScript type stripping on, ` +
         `to load the tracking plan. This is Node.js ${version}.`,
     );
   }
@@ -109,20 +116,38 @@ function checkFormerly(where, formerly, isValid, kind, problems) {
   return [...new Set(out)];
 }
 
+const WHITESPACE_RE = /\s/;
+
 /** Check one event entry at `<id>.<eventId>`. Returns its former names. */
 function checkEvent(where, entry, problems) {
   for (const key of Object.keys(entry)) {
     if (!EVENT_KEYS.has(key)) problems.push(`${where}: unknown key ${shown(key)}`);
   }
+  if (where.length > RECORD_LIMITS.nameLength) {
+    problems.push(`${where}: the full event name is longer than ${RECORD_LIMITS.nameLength} characters, so the writers would drop its records`);
+  }
   if (Object.hasOwn(entry, 'props')) {
     if (!isPlainObject(entry.props)) problems.push(`${where}: props must be an object`);
     else {
-      for (const [prop, type] of Object.entries(entry.props)) {
+      const props = Object.entries(entry.props);
+      if (props.length > RECORD_LIMITS.propsKeys) {
+        problems.push(`${where}: declares ${props.length} props; the writers accept at most ${RECORD_LIMITS.propsKeys}`);
+      }
+      for (const [prop, type] of props) {
+        if (prop.length > RECORD_LIMITS.propKeyLength) {
+          problems.push(`${where}: prop ${shown(prop)} is longer than ${RECORD_LIMITS.propKeyLength} characters`);
+        }
         if (!isPropType(type)) {
           problems.push(
             `${where}: prop ${shown(prop)} has an unknown type ${shownJson(type)}; ` +
               `use 'string', 'number', 'boolean' or a list of strings`,
           );
+        } else if (Array.isArray(type)) {
+          for (const value of type) {
+            if (value.length > RECORD_LIMITS.stringPropLength) {
+              problems.push(`${where}: prop ${shown(prop)} lists a value longer than ${RECORD_LIMITS.stringPropLength} characters`);
+            }
+          }
         }
       }
     }
@@ -213,6 +238,7 @@ export function validatePlan(raw, file) {
     const entry = raw[id];
     if (id === '') problems.push('a feature id must not be empty');
     if (id.includes('.')) problems.push(`${id}: feature id must not contain "."`);
+    if (WHITESPACE_RE.test(id)) problems.push(`${shown(id)}: feature id must not contain whitespace`);
     if (!isPlainObject(entry)) {
       problems.push(`${id}: must be an object`);
       continue;
@@ -242,6 +268,7 @@ export function validatePlan(raw, file) {
     for (const eventId of eventIds) {
       if (eventId === '') problems.push(`${id}: an event id must not be empty`);
       if (eventId.includes('.')) problems.push(`${id}: event id "${eventId}" must not contain "."`);
+      if (WHITESPACE_RE.test(eventId)) problems.push(`${id}: event id ${shown(eventId)} must not contain whitespace`);
       if (!isPlainObject(events[eventId])) problems.push(`${id}: event "${eventId}" must be an object`);
       else eventFormerly.set(eventId, checkEvent(`${id}.${eventId}`, events[eventId], problems));
     }

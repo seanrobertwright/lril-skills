@@ -2,12 +2,19 @@
  * The report model: what the plan and the records say about each feature. The renderer and the
  * `--json` output read only this.
  *
- * - A person (the unit) is the record's `user` label, trimmed, when set, and its install otherwise.
+ * - A person (the unit) is a `user` label, trimmed, or an install. One install is one person: when
+ *   any non-dev record read from an install, whatever its date, carries a label, every record from
+ *   that install counts under a label, so records sent before `setUser`, or by a tracker that
+ *   never set it, join the labelled ones.
+ *   A labelled record keeps its own label; an unlabelled one takes its install's earliest label
+ *   (by `ts`, then by label). An install with no labelled record counts as itself.
  * - Each record's name is first resolved through the plan's aliases (see `aliases.mjs`), whatever
  *   app version sent it, so every later step sees only current names.
  * - Records with `dev: true` are left out of every count except `inputs.devExcluded`.
  * - The window is the trailing `weeks` ISO weeks ending with the UTC day `untilMs`, `days` long
- *   (fewer than `weeks * 7` when `untilMs` is not a Sunday). Records outside it are counted in `window.recordsOutside` and left out of everything else.
+ *   (fewer than `weeks * 7` when `untilMs` is not a Sunday). Records outside it are counted in
+ *   `window.recordsOutside` and left out of everything else, except a retired feature's measures
+ *   and the choice of an install's label (below and above).
  * - Active people are the units with any record in the window.
  * - A unit is eligible for a feature from its first record in the window on an app version at or
  *   above the feature's `added` (and, for a retired feature, below its `retired`). Only those
@@ -20,12 +27,14 @@
  *   weeks, out of adopters. Frequency: the median, over adopters, of uses per ISO week in which
  *   the adopter has a qualifying record. Completion, when the plan names `success.start` and
  *   `success.finish`: finishes out of starts, with finishes capped at starts.
- * - A retired feature is measured the same way but has no verdict: it is listed in `retired`
- *   instead of `features`.
+ * - A retired feature is measured the same way but over every record before the window's end,
+ *   however old, so its numbers stay the last measured ones after its records leave the window.
+ *   It has no verdict and is listed in `retired` instead of `features`.
  * - Unknown events are the names of records in the window (dev records excluded) that are not a
  *   declared event of a plan feature (retired ones included), even through aliases, with how
- *   many records carry each, most first and then by name. The ingestion counts in `inputs` (files, records, duplicates, conflicts, skipped lines,
- *   newer-schema records, dev records) cover everything read, whatever its date.
+ *   many records carry each, most first and then by name. The ingestion counts in `inputs` (files,
+ *   records, duplicates, conflicts, skipped lines, newer-schema records, dev records) cover
+ *   everything read, whatever its date.
  * - Each feature, retired ones included, carries its qualitative notes from `notes.md` (see
  *   `notes.mjs`) as `notes`, and the model's `notes` says what was read and set aside and holds the
  *   app-level `## app` notes when the plan declares no `app` feature. Notes are
@@ -40,9 +49,26 @@ import { median } from './stats.mjs';
 import { decideVerdict, frequencyMeasure, rateMeasure } from './verdict.mjs';
 import { atLeast } from './versions.mjs';
 
-/** The unit a record counts toward: its trimmed user label if set, else its install. */
-export function unitOf(record) {
-  return typeof record.user === 'string' && record.user.trim() !== '' ? `user:${record.user.trim()}` : `install:${record.install}`;
+/**
+ * The unit resolver for `records`: a function from a record to the person it counts toward. See
+ * the header for the rule; it looks at every record given, so pass all the records read.
+ */
+export function unitsOf(records) {
+  const labelOf = new Map();
+  for (const r of records) {
+    const label = typeof r.user === 'string' ? r.user.trim() : '';
+    if (label === '') continue;
+    const best = labelOf.get(r.install);
+    if (best === undefined || r.tsMs < best.tsMs || (r.tsMs === best.tsMs && label < best.label)) {
+      labelOf.set(r.install, { label, tsMs: r.tsMs });
+    }
+  }
+  return (record) => {
+    const own = typeof record.user === 'string' ? record.user.trim() : '';
+    if (own !== '') return `user:${own}`;
+    const label = labelOf.get(record.install);
+    return label === undefined ? `install:${record.install}` : `user:${label.label}`;
+  };
 }
 
 /**
@@ -66,7 +92,7 @@ function unknownEvents(plan, records) {
  * Per unit, per app version: the first and last records' times and the ISO weeks with records.
  * Returns `Map<unit, Map<version, { firstMs, lastMs, weeks: Set<weekStartMs> }>>`.
  */
-function versionsByUnit(records) {
+function versionsByUnit(records, unitOf) {
   const units = new Map();
   for (const r of records) {
     const unit = unitOf(r);
@@ -106,7 +132,7 @@ function eligibleUnits(units, f) {
   return eligible;
 }
 
-function featureModel(f, units, records, lastMs) {
+function featureModel(f, units, records, lastMs, unitOf) {
   const { tier, use, start, finish, bars } = f.success;
   const eligible = eligibleUnits(units, f);
   let firstMs = null;
@@ -168,6 +194,16 @@ function featureModel(f, units, records, lastMs) {
   };
 }
 
+/** `records` grouped by feature id: `Map<feature, record[]>`, each in the order given. */
+function groupByFeature(records) {
+  const byFeature = new Map();
+  for (const r of records) {
+    if (!byFeature.has(r.feature)) byFeature.set(r.feature, []);
+    byFeature.get(r.feature).push(r);
+  }
+  return byFeature;
+}
+
 /**
  * The report model. `notes` is `{ file, found, error, text }`: `file` is the notes path and the
  * rest is what `readNotes` returned for it. It defaults to no notes file.
@@ -176,27 +212,35 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs, no
   const live = applyAliases(inbox.records, plan).filter((r) => !r.dev);
   const { fromMs, toMs } = trailingWeeks(untilMs, weeks);
 
-  const byFeature = new Map();
+  const unitOf = unitsOf(live);
+
   const inWindow = [];
+  const beforeEnd = [];
   let minMs = null;
   let maxMs = null;
   let lastInWindow = null;
   for (const r of live) {
     if (minMs === null || r.tsMs < minMs) minMs = r.tsMs;
     if (maxMs === null || r.tsMs > maxMs) maxMs = r.tsMs;
-    if (r.tsMs < fromMs || r.tsMs >= toMs) continue;
+    if (r.tsMs >= toMs) continue;
+    beforeEnd.push(r);
+    if (r.tsMs < fromMs) continue;
     inWindow.push(r);
     if (lastInWindow === null || r.tsMs > lastInWindow) lastInWindow = r.tsMs;
-    if (!byFeature.has(r.feature)) byFeature.set(r.feature, []);
-    byFeature.get(r.feature).push(r);
   }
 
-  const units = versionsByUnit(inWindow);
+  const units = versionsByUnit(inWindow, unitOf);
+  const byFeature = groupByFeature(inWindow);
+  // Retired features are measured over every record before the window's end (see the header).
+  const hasRetired = plan.features.some((f) => f.retired !== null);
+  const allUnits = hasRetired ? versionsByUnit(beforeEnd, unitOf) : null;
+  const allByFeature = hasRetired ? groupByFeature(beforeEnd) : null;
   const installs = new Set(inWindow.map((r) => r.install));
   const measured = plan.features.map((f) => {
     const declared = new Set(f.events);
-    const records = (byFeature.get(f.id) ?? []).filter((r) => declared.has(r.event));
-    return featureModel(f, units, records, lastInWindow ?? 0);
+    const retired = f.retired !== null;
+    const records = ((retired ? allByFeature : byFeature).get(f.id) ?? []).filter((r) => declared.has(r.event));
+    return featureModel(f, retired ? allUnits : units, records, lastInWindow ?? 0, unitOf);
   });
   const parsed = parseNotes(notes.text);
   const { byFeature: notesByFeature, app: appNotes, unmatched } = matchNotes(parsed, plan, { fromMs, toMs });

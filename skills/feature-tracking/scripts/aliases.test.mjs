@@ -212,6 +212,33 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.equal(feature(model, 'search').exposureDays, 27);
   });
 
+  it('keeps its last measured numbers once its records are older than the window', () => {
+    const OLD = ['2026-06-01', '2026-06-08'];
+    const old = [];
+    for (const p of ['p1', 'p2']) for (const day of OLD) old.push(record({ install: p, ts: ts(day, 9), name: 'app.launched' }));
+    const { model, html } = analyse(PLAN, [
+      ...old,
+      record({ install: 'p1', ts: ts(OLD[0], 11), name: 'legacy.used' }),
+      record({ install: 'p1', ts: ts(OLD[1], 11), name: 'legacy.used' }),
+      record({ install: 'p2', ts: ts(OLD[1], 11), name: 'legacy.used' }),
+      // In the window, everyone runs a version where `legacy` is retired.
+      ...launches(['p1', 'p2', 'p3'], '0.6.0'),
+      // After the window's end: never counted.
+      record({ install: 'p3', ts: ts('2026-12-07', 11), name: 'legacy.used', app: '0.5.0' }),
+    ]);
+    const legacy = model.retired[0];
+    assert.equal(legacy.eligible, 2);
+    assert.equal(legacy.measures.adoption.adopters, 2);
+    assert.equal(legacy.measures.retention.retained, 1);
+    assert.equal(legacy.exposureDays, 7);
+    // Live features still count only the window.
+    assert.equal(feature(model, 'search').eligible, 3);
+    assert.equal(feature(model, 'app').measures.adoption.adopters, 3);
+    const retiredSection = html.slice(html.indexOf('<h2 id="retired">'), html.indexOf('<h2 id="data-notes">'));
+    assert.match(retiredSection, /2 of 2 people \(100%\)/);
+    assert.match(retiredSection, /up to the end of the window, however old/);
+  });
+
   it('shows a Retired list in the report, escaped', () => {
     const { html, summary } = retiredRun();
     assert.match(html, /<h2 id="retired">Retired<\/h2>/);

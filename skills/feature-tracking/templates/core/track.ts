@@ -1,4 +1,4 @@
-// feature-tracking template: core/track.ts v1
+// feature-tracking template: core/track.ts v2
 /**
  * The logger core. `track('<feature>.<event>', props)` assembles a v1 record and hands it to a
  * `Sink`. The call is typed from the tracking plan: an undeclared event, wrong or missing props,
@@ -253,7 +253,11 @@ function checkSession(session: Session): void {
 export interface Tracker<P extends Plan> {
   /** Records one use. Never throws: a sink failure goes to `onError`. Does nothing while off. */
   track<N extends EventName<P>>(name: N, ...args: TrackArgs<P, N>): void;
-  /** Sets the optional `user` label carried by later records, or clears it with `undefined`. */
+  /**
+   * Sets the optional `user` label carried by later records, or clears it with `undefined`.
+   * Throws a TypeError, and keeps the label it had, for an empty label or one longer than
+   * `RECORD_LIMITS.userLength`, which the writers would refuse.
+   */
   setUser(label: string | undefined): void;
 }
 
@@ -326,8 +330,8 @@ export function createTracker<P extends Plan = Plan>(options: TrackerOptions): T
   }
 
   function setUser(label: string | undefined): void {
-    if (label !== undefined && (typeof label !== 'string' || label.length === 0)) {
-      throw new TypeError('feature-tracking: a user label must be a non-empty string');
+    if (label !== undefined && (typeof label !== 'string' || label.length === 0 || label.length > RECORD_LIMITS.userLength)) {
+      throw new TypeError(`feature-tracking: a user label must be 1 to ${RECORD_LIMITS.userLength} characters`);
     }
     user = label;
   }

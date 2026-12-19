@@ -93,6 +93,48 @@ describe('analyse: adoption end to end', { skip: SKIP_WITHOUT_STRIPPING }, () =>
     });
   });
 
+  it('counts an install as one person when only some of its records carry the label', () => {
+    withTempDir((home) => {
+      const inbox = inboxFor(home, APP);
+      writeRunFile(inbox, 'events.jsonl', [
+        // Sent before the app called setUser.
+        record({ install: 'laptop', run: 'r1', seq: 1, ts: '2026-12-01T09:00:00.000Z', name: 'export.started' }),
+        record({ install: 'laptop', run: 'r1', seq: 2, ts: '2026-12-01T10:00:00.000Z', user: ' sam ', name: 'search.run' }),
+        // A second tracker in the same install (the main process) that never sets the label.
+        record({ install: 'laptop', run: 'r1-main', seq: 1, ts: '2026-12-02T10:00:00.000Z', name: 'app.launched' }),
+        // The same person on another machine.
+        record({ install: 'desktop', run: 'r2', seq: 1, user: 'sam', name: 'search.run' }),
+        // Someone else.
+        record({ install: 'x', run: 'r3', seq: 1, name: 'search.run' }),
+      ]);
+
+      const { model } = analyseJson(home);
+
+      assert.equal(model.people.active, 2);
+      assert.equal(model.people.installs, 3);
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 1, eligible: 2, rate: 1 / 2 });
+      assert.deepEqual(adoption(feature(model, 'search')), { adopters: 2, eligible: 2, rate: 1 });
+    });
+  });
+
+  it('gives an install\'s unlabelled records its earliest label and keeps each labelled record\'s own', () => {
+    withTempDir((home) => {
+      const inbox = inboxFor(home, APP);
+      writeRunFile(inbox, 'events.jsonl', [
+        record({ install: 'shared', run: 'r1', seq: 1, ts: '2026-12-01T09:00:00.000Z', name: 'export.started' }),
+        record({ install: 'shared', run: 'r1', seq: 2, ts: '2026-12-01T10:00:00.000Z', user: 'sam', name: 'app.launched' }),
+        record({ install: 'shared', run: 'r2', seq: 1, ts: '2026-12-03T10:00:00.000Z', user: 'alex', name: 'search.run' }),
+      ]);
+
+      const { model } = analyseJson(home);
+
+      assert.equal(model.people.active, 2);
+      // The unlabelled export goes to sam, the earliest label; alex keeps the search.
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 1, eligible: 2, rate: 1 / 2 });
+      assert.deepEqual(adoption(feature(model, 'search')), { adopters: 1, eligible: 2, rate: 1 / 2 });
+    });
+  });
+
   it('leaves out records with dev: true', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -251,7 +293,8 @@ describe('analyse: report output', { skip: SKIP_WITHOUT_STRIPPING }, () => {
 
   it('escapes a hostile feature id, event name and description in the HTML', () => {
     withTempDir((home) => {
-      const hostileFeature = '<img src=x onerror=alert(1)>';
+      // No whitespace: the plan check refuses ids the writers would refuse.
+      const hostileFeature = '<img/src=x/onerror=alert(1)>';
       const hostileEvent = '<script>alert("e")</script>';
       const plan = writePlan(
         home,
@@ -274,7 +317,7 @@ describe('analyse: report output', { skip: SKIP_WITHOUT_STRIPPING }, () => {
       assert.doesNotMatch(html, /<img/i);
       assert.doesNotMatch(html, /<script/i);
       assert.doesNotMatch(html, /<b onmouseover/i);
-      assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+      assert.match(html, /&lt;img\/src=x\/onerror=alert\(1\)&gt;/);
       assert.match(html, /&lt;script&gt;alert\(&quot;e&quot;\)&lt;\/script&gt;/);
       assert.match(html, /&lt;b onmouseover=&quot;x&quot;&gt;&amp;bold&lt;\/b&gt;/);
     });

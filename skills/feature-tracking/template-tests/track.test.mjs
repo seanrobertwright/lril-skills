@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { createTracker, startSession } from '../templates/core/track.ts';
 import { isV1Record } from './v1-format.mjs';
+import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
+
+// The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
+const { RECORD_LIMITS, createTracker, parseRecord, startSession } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/core/track.ts');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -44,7 +47,7 @@ function tracker({ sink = memorySink(), store = memoryStore(), enabled = () => t
   return { sink, store, session, track: createTracker({ sink, session, enabled, now }) };
 }
 
-describe('record assembly', () => {
+describe('record assembly', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('assembles every v1 field, well-formed', () => {
     const { sink, session, track } = tracker({ now: () => Date.UTC(2026, 11, 18, 14, 3, 22, 418) });
     track.track('export.finished', { format: 'pdf', ms: 412 });
@@ -124,9 +127,19 @@ describe('record assembly', () => {
     const { track } = tracker();
     assert.throws(() => track.setUser(''), /user label/);
   });
+
+  it('rejects a user label longer than RECORD_LIMITS.userLength and keeps the one it had', () => {
+    const { sink, track } = tracker();
+    track.setUser('x'.repeat(RECORD_LIMITS.userLength));
+    assert.throws(() => track.setUser('y'.repeat(RECORD_LIMITS.userLength + 1)), TypeError);
+    track.track('app.opened');
+    assert.equal(sink.records[0].user, 'x'.repeat(RECORD_LIMITS.userLength));
+    // The record it carries is one the writers accept.
+    assert.doesNotThrow(() => parseRecord(sink.records[0]));
+  });
 });
 
-describe('startSession', () => {
+describe('startSession', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('keeps the install id stable across runs and makes a new run id per launch', () => {
     const store = memoryStore();
     const first = startSession({ store });
@@ -145,7 +158,7 @@ describe('startSession', () => {
   });
 });
 
-describe('createTracker boundary', () => {
+describe('createTracker boundary', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('rejects a session with a missing field', () => {
     const sink = memorySink();
     const session = { ...startSession({ store: memoryStore() }), ...environment() };
@@ -160,7 +173,7 @@ describe('createTracker boundary', () => {
   });
 });
 
-describe('off switch', () => {
+describe('off switch', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('appends nothing while tracking is off', () => {
     const { sink, track } = tracker({ enabled: () => false });
     track.track('app.opened');
@@ -183,7 +196,7 @@ describe('off switch', () => {
   });
 });
 
-describe('undeclared events', () => {
+describe('undeclared events', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('still appends records for events the plan does not declare', () => {
     const { sink, track } = tracker();
     // Plain JavaScript, so nothing type-checks the name against a plan.
@@ -194,7 +207,7 @@ describe('undeclared events', () => {
   });
 });
 
-describe('sink failures', () => {
+describe('sink failures', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('never throws into the app, and reports the failure to onError', async () => {
     const errors = [];
     const sink = {

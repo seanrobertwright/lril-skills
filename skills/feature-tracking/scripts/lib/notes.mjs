@@ -101,7 +101,7 @@ export function parseNotes(text) {
   const aside = (i, line, reason) => {
     setAside.count += 1;
     if (setAside.examples.length < MAX_LISTED) {
-      setAside.examples.push({ line: i + 1, heading: section?.heading ?? null, text: clip(line.trim()), reason });
+      setAside.examples.push({ line: i + 1, heading: section === null ? null : clip(section.heading), text: clip(line.trim()), reason });
     }
   };
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);

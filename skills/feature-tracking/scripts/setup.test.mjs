@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { walkFiles } from './lib/copy-plan.mjs';
 import { SKIP_WITHOUT_STRIPPING, splitJsonOutput, startupEnv, withTempDir } from './test-support.mjs';
 
 const SETUP = fileURLToPath(new URL('./setup.mjs', import.meta.url));
@@ -24,11 +25,7 @@ function runSetup(args, { templates } = {}) {
 /** Every file under `dir`, as `/`-separated paths relative to it, sorted. */
 function listFiles(dir) {
   if (!fs.existsSync(dir)) return [];
-  return fs
-    .readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((d) => d.isFile())
-    .map((d) => path.relative(dir, path.join(d.parentPath, d.name)).split(path.sep).join('/'))
-    .sort();
+  return walkFiles(dir).sort();
 }
 
 /** Every file under `dir` with its content, to compare before and after a run. */

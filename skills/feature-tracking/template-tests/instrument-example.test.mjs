@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { loadPlan } from '../scripts/lib/plan.mjs';
-import { startupEnv } from '../scripts/test-support.mjs';
+import { SKIP_WITHOUT_STRIPPING, startupEnv } from '../scripts/test-support.mjs';
 
 /**
  * The worked example in `references/instrument-example.md` is copied into the type fixture, so
@@ -50,7 +50,7 @@ function trackCalls(text) {
   return calls;
 }
 
-describe('instrument worked example', () => {
+describe('instrument worked example', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   const blocks = markedBlocks();
 
   it('marks the plan before, the plan after and the instrumented code', () => {

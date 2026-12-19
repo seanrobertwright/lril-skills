@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { createRunWriter } from '../templates/electron/writer.ts';
 import { v1Problem } from './v1-format.mjs';
+import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
+
+// The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
+const { createRunWriter } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/writer.ts');
 
 /**
  * The shared run-file fixture. `analyse-crosscheck.test.mjs` runs the analyse script over this
@@ -15,7 +18,7 @@ const RUN = '8d41c0de-5b7a-4c1e-9f00-2a6b3c4d5e6f';
 const FIXTURE_NAME = `events-2026-12-18-${RUN}.jsonl`;
 const FIXTURE = new URL(`./fixtures/${FIXTURE_NAME}`, import.meta.url);
 
-describe('shared v1 run-file fixture', () => {
+describe('shared v1 run-file fixture', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   const text = readFileSync(FIXTURE, 'utf8');
   const records = text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
 
@@ -50,7 +53,7 @@ describe('shared v1 run-file fixture', () => {
  * (`tauri-writer/tests/fixture.rs`), which also checks the writer still produces it byte for
  * byte. `analyse-crosscheck.test.mjs` runs the analyse script over it.
  */
-describe('Tauri v1 run-file fixture', () => {
+describe('Tauri v1 run-file fixture', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   const run = '5a7e1b2c-3d4f-4a6b-8c9d-0e1f2a3b4c5d';
   const text = readFileSync(new URL(`./fixtures/events-2026-12-18-${run}.jsonl`, import.meta.url), 'utf8');
   const records = text.split('\n').filter(Boolean).map((line) => JSON.parse(line));

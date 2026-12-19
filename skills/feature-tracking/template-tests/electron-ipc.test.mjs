@@ -4,12 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { RECORD_LIMITS } from '../templates/core/track.ts';
-import { setupTrackingMain, trustOrigins } from '../templates/electron/main.ts';
-import { exposeTracking } from '../templates/electron/preload.ts';
-import { startRendererTracking } from '../templates/electron/renderer.ts';
 import { isV1Record } from './v1-format.mjs';
 import { readZip } from './zip-reader.mjs';
+import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
+
+// The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
+const { RECORD_LIMITS } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/core/track.ts');
+const { setupTrackingMain, trustOrigins } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/main.ts');
+const { exposeTracking } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/preload.ts');
+const { startRendererTracking } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/renderer.ts');
 
 const TRUSTED_URL = 'app://main/index.html';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -52,7 +55,7 @@ function fakeElectron({ isPackaged = true, frameUrl = TRUSTED_URL } = {}) {
 }
 
 /** The app's own check: only frames loaded from the app's bundled pages are trusted. */
-const isTrustedSender = trustOrigins('app://main');
+const isTrustedSender = SKIP_WITHOUT_STRIPPING ? null : trustOrigins('app://main');
 
 function launch(options = {}) {
   const electron = fakeElectron(options);
@@ -77,7 +80,7 @@ function logRecords() {
     .map((line) => JSON.parse(line));
 }
 
-describe('renderer to main-process writer', () => {
+describe('renderer to main-process writer', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('writes records tracked in a window to the run file in the logs folder', async () => {
     const { bridge, main } = launch();
     const tracker = await startRendererTracking({ bridge, enabled: () => true });
@@ -160,7 +163,7 @@ describe('renderer to main-process writer', () => {
   });
 });
 
-describe('the IPC boundary', () => {
+describe('the IPC boundary', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('rejects a value that is not a v1 record, and reports it', async () => {
     const { ipcRenderer, errors, main } = launch();
     ipcRenderer.send('feature-tracking:append', { name: 'x' });
@@ -274,7 +277,7 @@ describe('the IPC boundary', () => {
   });
 });
 
-describe('trustOrigins', () => {
+describe('trustOrigins', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   const event = (url) => ({ senderFrame: { url } });
 
   it('accepts a frame whose origin equals one of the given origins', () => {
@@ -337,7 +340,7 @@ describe('trustOrigins', () => {
   });
 });
 
-describe('record limits on append', () => {
+describe('record limits on append', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   function valid(main, overrides = {}) {
     return {
       v: 1,

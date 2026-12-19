@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
+import { MAX_TEXT, parseNotes } from './lib/notes.mjs';
 import {
   SKIP_WITHOUT_STRIPPING,
   inboxFor,
@@ -302,5 +303,16 @@ ${many}
       assert.match(model.notes.error, /could not be read/);
       assert.match(fs.readFileSync(model.htmlPath, 'utf8'), /notes\.md could not be read/);
     });
+  });
+});
+
+describe('notes: set-aside lines', () => {
+  it('clips the heading a set-aside line sits under to one line', () => {
+    const { setAside } = parseNotes(`## ${'h'.repeat(5000)}\n- undated\n- also undated\n`);
+    assert.equal(setAside.count, 2);
+    for (const example of setAside.examples) {
+      assert.equal(example.heading.length, MAX_TEXT);
+      assert.ok(example.heading.endsWith('…'));
+    }
   });
 });

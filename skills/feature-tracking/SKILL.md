@@ -54,7 +54,8 @@ The script:
   `--from` folder or `--plan` file that does not exist, or an unknown flag stops the run (exit 2)
   with a message saying what is wrong
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
-  `1.2.3`, and at least one event, and no feature or event id may contain a dot. The optional
+  `1.2.3`, and at least one event, and no feature or event id may contain a dot or whitespace,
+  nor pass the writers' size limits (see [Tracking plan](#tracking-plan)). The optional
   `success`, `formerly`, `retired` and `props` are checked too (see
   [Tracking plan](#tracking-plan)). A malformed plan stops the run (exit 2) with every problem
   listed
@@ -63,7 +64,10 @@ The script:
   Each line is one record. A zip it cannot read, or one that would unpack past the size limits
   (256 MiB per entry, 512 MiB per zip, and 512 MiB from all zips in one run), any file in the
   inbox larger than 256 MiB, or a subfolder it cannot open is named in the data notes, none of
-  its records are used, and the rest is read
+  its records are used, and the rest is read. Each export holds every run file the app still
+  keeps, so a newer export repeats an older one: remove superseded exports from the inbox. The
+  repeats are de-duplicated, but they still count against the 512 MiB budget for one run, and
+  the zips read after the budget is spent are left unread
 - skips and counts a line that does not parse or is not a valid v1 record, such as a half-written
   last line after a crash
 - keeps one record per (`install`, `run`, `seq`), the first read, so the same export dropped twice
@@ -75,9 +79,13 @@ The script:
   (`export.finished` belongs to `export`), after reading old names as their current ones through
   the plan's `formerly` aliases, whatever app version sent the record
 - counts people by the record's `user` label when the app sets one, and by `install` otherwise,
-  so one person on two machines counts once
+  so one person on two machines counts once. One install is one person: when any record from an
+  install carries a label, all of that install's records count under a label, so records sent
+  before `setUser`, or by a second tracker in the same app that never set it, join the labelled
+  ones. An unlabelled record takes its install's earliest label
 - leaves out every record with `dev: true`, so the developer's own test clicks never count, and
-  every record outside the window
+  every record outside the window, except that a retired feature is measured over all its
+  records before the window's end (see below)
 - reads `ts` as UTC, and groups records into ISO weeks. A `ts` before 1970-01-01T00:00Z (after
   its offset) makes the record invalid
 - measures each feature (see [Measures and verdicts](#measures-and-verdicts))
@@ -94,7 +102,9 @@ The script:
   finishes capped at starts and says when more were recorded. The verdict pill comes with its
   reasons: a firm verdict's pill is solid; a leaning one is dashed, reads "Leaning …" and names
   the borderline measures it rests on. Retired features are not in the table: a "Retired" list
-  after it gives each one's last measured numbers, with no verdict. Data notes come last. The
+  after it gives each one's last measured numbers, with no verdict. Those numbers count every
+  record from a version before `retired` up to the window's end, however old, so they do not
+  fall to zero once the feature's records leave the window. Data notes come last. The
   page has no external assets and no JavaScript, so it opens offline. The data notes say what
   was read, skipped, set aside, de-duplicated and excluded across everything read, whatever its
   date, and list the event names the plan does not declare, with their counts, among the non-dev
@@ -220,7 +230,7 @@ Before you change a feature id or an event id that is already in the plan, stop 
 user what it does, and change it only when they agree:
 
 - Records already sent under the old name count toward the feature only when the old name is
-  listed in `formerly`. Without it they are reported as undeclared events in the data notes, and
+  listed in `formerly`. Without it they are listed under "Unknown events" in the data notes, and
   the feature's history starts again.
 - Every `track()` call using the old name stops compiling, and must change in the same edit.
 
@@ -293,7 +303,8 @@ The `--json` model carries, per feature, `tier`, `use`, `eligible`, `exposureDay
 object (each with its counts, `rate` or `value`, `interval`, `bar`, `state` and `met`) and a
 `verdict` with `kind`, `leaning`, `reasons` and the `borderline` measures it rests on.
 Retired features are in a separate `retired` list with `retired` (the version), the same counts
-and `measures`, and no `verdict`.
+and `measures`, and no `verdict`. Their counts cover every record before the window's end, not
+only the window.
 
 ## Qualitative notes
 
@@ -337,6 +348,10 @@ Required: `v` (1), `ts` (ISO 8601, UTC), `seq` (a whole number, counting up with
 (`tauri`, `electron` or `web`) and `dev` (true or false). Optional: `user`, a label for the
 person.
 
+The format maps onto an OpenTelemetry log record, though nothing converts it yet: `ts` is the
+`Timestamp`, `name` the `EventName`, `props` the `Attributes`, and the other fields (`v`, `seq`,
+`install`, `run`, `app`, `os`, `runtime`, `dev` and `user`) the `Resource`.
+
 ## Tracking plan
 
 ```ts
@@ -367,6 +382,13 @@ An unknown tier or key, a `use`, `start` or `finish` naming an undeclared event,
 An event's `props` maps each prop to `'string'`, `'number'`, `'boolean'` or a list of strings,
 such as `['pdf', 'csv']`. Any other type fails plan validation, as does a feature or event key
 the plan does not define.
+
+Plan validation also refuses what the event writers would refuse in every record of an event, so
+no feature's records are dropped without a word: whitespace in a feature or event id, a full
+`<feature>.<event>` name longer than 200 characters, more than 32 props on one event, a prop key
+longer than 64 characters, and a listed prop value longer than 256 characters. These are the
+writers' `RECORD_LIMITS`; a `user` label is limited to 128 characters, and `setUser` refuses a
+longer one.
 
 ### Renames, merges, splits and retirement
 
@@ -409,7 +431,8 @@ export const plan = {
 - **Split:** retire the old feature and add the new ones; each new feature counts from its own
   `added`.
 - **Retire:** add `retired: '<version>'`, later than `added`. The feature leaves the verdict
-  table and is listed under "Retired" with its last measured numbers. Its events stay known, and
+  table and is listed under "Retired" with its last measured numbers, counted over all its
+  records before the window's end, not only those in the window. Its events stay known, and
   its records from versions at or after `retired` are ignored. Its exposure ends at the last
   record from a version before `retired`.
 
@@ -516,8 +539,8 @@ Setup copies files only. Tell the user what is left, following
   two commands with `tauri::generate_handler!`, register the dialog and opener plugins and add
   the `usage_data_menu` submenu (the tracking checkbox, "Export usage data" and "Reveal usage
   data") to the app's menu, and call `startWebviewTracking` with Tauri's `invoke` in the webview. Rust code can record events with `track` on the managed `Tracking`;
-  those calls are not type-checked against the plan, so the analysis lists their undeclared
-  events as unknown rather than dropping them.
+  those calls are not type-checked against the plan, so the analysis lists events the plan does
+  not declare under "Unknown events" rather than dropping them.
 
 The new plan has no features, so `analyse` refuses it until a feature is added.
 

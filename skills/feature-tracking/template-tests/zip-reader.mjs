@@ -3,7 +3,7 @@
  * entry's name and bytes, checking every CRC-32. Stored (method 0) and deflated (method 8)
  * entries only, which is all the export writes.
  */
-import { crc32, inflateRawSync } from 'node:zlib';
+import zlib from 'node:zlib';
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
@@ -37,9 +37,9 @@ export function readZip(bytes) {
     const raw = buf.subarray(dataStart, dataStart + compressedSize);
     let data;
     if (method === 0) data = Buffer.from(raw);
-    else if (method === 8) data = inflateRawSync(raw);
+    else if (method === 8) data = zlib.inflateRawSync(raw);
     else throw new Error(`unsupported method ${method} for ${name}`);
-    if ((crc32(data) >>> 0) !== crc) throw new Error(`CRC mismatch for ${name}`);
+    if ((zlib.crc32(data) >>> 0) !== crc) throw new Error(`CRC mismatch for ${name}`);
     entries.push({ name, data });
     at += 46 + nameLength + extraLength + commentLength;
   }

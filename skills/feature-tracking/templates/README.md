@@ -231,12 +231,17 @@ In Electron, `createTrackingControls` takes Electron's `dialog` and `shell` as a
 the other main-process modules:
 
 ```ts
-import { app, dialog, Menu, shell } from 'electron';
+import { app, dialog, ipcMain, Menu, shell, type MenuItemConstructorOptions } from 'electron';
 import { createTrackingControls } from './feature-tracking/electron/controls.ts';
+import { setupTrackingMain, trustOrigins } from './feature-tracking/electron/main.ts';
 
 const { writer, setting } = setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') });
 const controls = createTrackingControls({ writer, setting, dialog, shell, defaultFolder: app.getPath('downloads') });
-Menu.setApplicationMenu(Menu.buildFromTemplate([...appMenu, { label: 'Usage data', submenu: controls.menuItems() }]));
+// The app's own menus, such as `{ role: 'fileMenu' }` and `{ role: 'editMenu' }`.
+const appMenu: MenuItemConstructorOptions[] = [];
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([...appMenu, { label: 'Usage data', submenu: controls.menuItems() }]));
+});
 ```
 
 A failed export or reveal from the menu goes to `onError`. Main-process trackers made with

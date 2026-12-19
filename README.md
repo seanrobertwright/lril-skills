@@ -274,11 +274,19 @@ To answer "did Archon help?", the dashboard compares every channel over the same
 
 ### `feature-tracking` — Which features get used
 
-Reads the usage records people exported from your desktop app (Tauri or Electron) and reports, for each feature in the app's TypeScript tracking plan, its adoption, retention, frequency and completion against the bar for its tier, and a keep, improve or cut verdict. A verdict resting on borderline evidence is marked "leaning", and a feature with too few people or too little time gets "not enough data".
+Measures which features of your desktop app (Tauri or Electron) people actually use, in three modes: set up the logger, instrument a feature, and analyse what people exported.
 
 ```
+/feature-tracking setup
+/feature-tracking instrument
 /feature-tracking analyse
 ```
+
+**setup** copies the event logger, the in-app controls (a tracking on/off checkbox, "Export usage data" and "Reveal usage data") and an empty tracking plan into the app. It lists what it would write first and writes nothing until you agree. Run again later, it offers to upgrade a copy that is out of date. The agent then tells you how to wire the logger and the controls into the app.
+
+**instrument** adds a feature to the TypeScript tracking plan and puts typed `track()` calls into the code that implements it, for a new or an existing feature, and handles renames, merges, splits and retirement. An undeclared event or wrong props fail to compile, and the plan is checked before it is used.
+
+**analyse** reads the usage records people exported and reports, for each feature in the plan, its adoption, retention, frequency and completion against the bar for its tier, and a keep, improve or cut verdict. A verdict resting on borderline evidence is marked "leaning", and a feature with too few people or too little time gets "not enough data". Retired features are listed apart with their last measured numbers.
 
 It reads JSONL run files and zip exports at any depth under `~/.feature-tracking/<app id>/inbox/` (or a folder you name), counts each record once however often it arrives, keeps the trailing 8 ISO weeks (or a window you set), counts each person once by their user label or install, leaves out records from dev builds, and writes a self-contained HTML report to `~/.feature-tracking/<app id>/reports/`. A short summary appears in chat. A malformed tracking plan or a bad argument stops the run with a message saying what to fix.
 

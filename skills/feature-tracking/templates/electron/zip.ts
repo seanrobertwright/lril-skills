@@ -1,9 +1,12 @@
-// feature-tracking template: electron/zip.ts v1
+// feature-tracking template: electron/zip.ts v2
 /**
  * A small zip encoder for the usage-data export, built on Node's zlib so the app needs no
  * package. Entries are deflated. Entry names are UTF-8 and use `/` between folders. Every entry
  * carries the fixed DOS date 1980-01-01, because the records inside hold their own timestamps.
- * No zip64: an export over 4 GiB or 65535 files throws.
+ * No zip64: an export of 4 GiB or more, or of 65535 files or more, throws. The fields stop one
+ * short of their maximum (0xffff entries, 0xffffffff bytes), because a reader takes those values
+ * to mean zip64, and the analyser refuses zip64. The Rust encoder (`tauri-rust/zip.rs`) has the
+ * same limits.
  */
 
 import { deflateRawSync } from 'node:zlib';
@@ -34,10 +37,13 @@ const DEFLATE = 8;
 const VERSION = 20;
 const DOS_TIME = 0;
 const DOS_DATE = (0 << 9) | (1 << 5) | 1; // 1980-01-01
-const LIMIT = 0xffffffff;
+/** The largest size or offset written: 0xffffffff itself would read as zip64. */
+const LIMIT = 0xfffffffe;
+/** The most entries written: 0xffff itself would read as zip64. */
+export const MAX_ENTRIES = 0xfffe;
 
 export function zip(entries: readonly ZipEntry[]): Uint8Array {
-  if (entries.length > 0xffff) throw new RangeError('zip: more than 65535 entries');
+  if (entries.length > MAX_ENTRIES) throw new RangeError(`zip: more than ${MAX_ENTRIES} entries`);
   const parts: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;

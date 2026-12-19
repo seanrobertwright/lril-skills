@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { EMPTY_PLAN } from './lib/copy-plan.mjs';
-import { FIXTURE_PLAN, SKIP_WITHOUT_STRIPPING, startupEnv, withTempDir } from './test-support.mjs';
+import { FIXTURE_PLAN, SCRIPT as ANALYSE, SKIP_WITHOUT_STRIPPING, startupEnv, withTempDir } from './test-support.mjs';
 
 const CHECK = fileURLToPath(new URL('./check-plan.mjs', import.meta.url));
 
@@ -112,6 +112,30 @@ describe('check-plan', { skip: SKIP_WITHOUT_STRIPPING }, () => {
       const { status, stderr } = runCheck([writePlan(dir, 'export const plan = {\n')]);
       assert.equal(status, 2);
       assert.match(stderr, /the module could not be loaded/);
+    });
+  });
+});
+
+describe('without type stripping', () => {
+  // Turn stripping off where this Node knows the flag; an older Node has no stripping to turn off.
+  const flag = '--no-experimental-strip-types';
+  const off = spawnSync(process.execPath, [flag, '-e', '0']).status === 0 ? [flag] : [];
+  const run = (script, args) => spawnSync(process.execPath, [...off, script, ...args], { env: startupEnv(), encoding: 'utf8' });
+
+  it('check-plan stops and names itself', () => {
+    const { status, stderr } = run(CHECK, [FIXTURE_PLAN]);
+    assert.equal(status, 2);
+    assert.match(stderr, /feature-tracking check-plan needs Node\.js 22\.18 or newer/);
+  });
+
+  it('analyse stops and names itself', () => {
+    withTempDir((home) => {
+      const result = spawnSync(process.execPath, [...off, ANALYSE, 'demo-app', '--plan', FIXTURE_PLAN], {
+        env: { ...startupEnv(), FEATURE_TRACKING_HOME: home },
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /feature-tracking analyse needs Node\.js 22\.18 or newer/);
     });
   });
 });

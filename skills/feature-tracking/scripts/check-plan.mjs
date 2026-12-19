@@ -56,7 +56,7 @@ function featureLine(feature, raw) {
 
 /** Check the plan named in `argv`. Returns the summary text, or throws an InputError. */
 export async function main(argv) {
-  requireTypeStripping();
+  requireTypeStripping('check-plan');
   const file = parseCheckArgs(argv);
   const plan = await loadPlan(file);
   // loadPlan has just imported and checked this module, so the import is cached and the plan valid.

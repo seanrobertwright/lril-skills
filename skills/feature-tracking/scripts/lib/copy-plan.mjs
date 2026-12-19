@@ -52,17 +52,24 @@ export function readHeader(text) {
   return match ? { path: match[1], version: Number(match[2]) } : null;
 }
 
+/**
+ * Every regular file under `dir`, at any depth, as `/`-separated paths relative to `base`
+ * (default `dir`), unsorted. Links are not followed. Walks by hand rather than with
+ * `readdirSync`'s `recursive` option and `Dirent.parentPath`, which older Node.js lacks.
+ */
+export function walkFiles(dir, base = dir) {
+  const files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...walkFiles(full, base));
+    else if (entry.isFile()) files.push(path.relative(base, full).split(path.sep).join('/'));
+  }
+  return files;
+}
+
 /** The files of `folders` inside `root`, as sorted `/`-separated paths relative to `root`. */
 export function listTemplates(root, folders) {
-  const files = [];
-  for (const folder of folders) {
-    const dir = path.join(root, folder);
-    for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      files.push(path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
-    }
-  }
-  return files.sort();
+  return folders.flatMap((folder) => walkFiles(path.join(root, folder), root)).sort();
 }
 
 /** The cell count above which `lineDiff` estimates instead of computing a longest common subsequence. */

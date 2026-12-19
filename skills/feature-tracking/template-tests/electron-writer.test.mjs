@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { createRunWriter } from '../templates/electron/writer.ts';
 import { isV1Record } from './v1-format.mjs';
 import { readZip } from './zip-reader.mjs';
+import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
+
+// The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
+const { createRunWriter } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/writer.ts');
 
 const STARTED = Date.UTC(2026, 11, 18, 9, 30, 0, 0);
 const RUN_A = '11111111-1111-4111-8111-111111111111';
@@ -56,7 +59,7 @@ function lines(text) {
   return text.split('\n').filter(Boolean);
 }
 
-describe('run files', () => {
+describe('run files', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('writes one file per run, named events-<date>-<run id>.jsonl, one record per line', () => {
     const w = writer();
     w.append(record(1));
@@ -149,7 +152,7 @@ describe('run files', () => {
   });
 });
 
-describe('currentFile and finished', () => {
+describe('currentFile and finished', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('treats every run file except the current one as finished', async () => {
     const old = writer(RUN_B);
     old.append(record(1, RUN_B));
@@ -188,7 +191,7 @@ describe('currentFile and finished', () => {
   });
 });
 
-describe('markSent', () => {
+describe('markSent', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('moves a finished file into sent/ and drops it from finished', async () => {
     const old = writer(RUN_B);
     old.append(record(1, RUN_B));
@@ -283,7 +286,7 @@ describe('markSent', () => {
   });
 });
 
-describe('export', () => {
+describe('export', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('zips every run file, including sent/ and the current file so far', async () => {
     const old = writer(RUN_B);
     old.append(record(1, RUN_B));
@@ -323,7 +326,7 @@ describe('export', () => {
   });
 });
 
-describe('nothing is ever deleted', () => {
+describe('nothing is ever deleted', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('keeps every line ever written through parts, runs, markSent and export', async () => {
     const lineBytes = Buffer.byteLength(`${JSON.stringify(record(1))}\n`);
     const written = [];
@@ -371,7 +374,7 @@ async function tryLink(target, link, kind) {
   }
 }
 
-describe('links are never followed', () => {
+describe('links are never followed', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   let outside;
   beforeEach(() => {
     outside = mkdtempSync(join(tmpdir(), 'ft-outside-'));

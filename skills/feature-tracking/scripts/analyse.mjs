@@ -30,7 +30,7 @@ import { renderHtml, renderMarkdown } from './lib/render.mjs';
 
 /** One full run. Returns `{ model, htmlPath, summary, json }`. Injectable env and clock. */
 export async function main(argv, { env = process.env, nowMs = Date.now() } = {}) {
-  requireTypeStripping();
+  requireTypeStripping('analyse');
   const args = parseArgs(argv);
   const home = dataHome(env);
   const planFile = resolvePlanFile(args);

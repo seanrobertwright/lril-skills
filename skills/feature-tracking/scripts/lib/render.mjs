@@ -285,7 +285,8 @@ function retiredItem(f) {
 function retiredSection(retired) {
   if (retired.length === 0) return '';
   return `<h2 id="retired">Retired</h2>
-<p class="meta">Retired features have no verdict. Their numbers count only records from versions before they were retired.</p>
+<p class="meta">Retired features have no verdict. Their numbers count every record from versions before they were retired,
+up to the end of the window, however old, so they are the last ones measured.</p>
 <ul class="retired">
 ${retired.map(retiredItem).join('\n')}
 </ul>

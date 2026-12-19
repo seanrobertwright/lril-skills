@@ -4,12 +4,15 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { createTrackingControls, exportFileName } from '../templates/electron/controls.ts';
-import { setupTrackingMain, trustOrigins } from '../templates/electron/main.ts';
-import { exposeTracking } from '../templates/electron/preload.ts';
-import { startRendererTracking } from '../templates/electron/renderer.ts';
-import { openTrackingSetting, SETTING_FILE } from '../templates/electron/setting.ts';
 import { readZip } from './zip-reader.mjs';
+import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
+
+// The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
+const { createTrackingControls, exportFileName } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/controls.ts');
+const { setupTrackingMain, trustOrigins } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/main.ts');
+const { exposeTracking } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/preload.ts');
+const { startRendererTracking } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/renderer.ts');
+const { openTrackingSetting, SETTING_FILE } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/setting.ts');
 
 const TRUSTED_URL = 'app://main/index.html';
 const STARTED = Date.UTC(2026, 11, 18, 9, 0, 0, 0);
@@ -91,7 +94,7 @@ function tryLink(target, link, type) {
   }
 }
 
-describe('the persisted tracking setting', () => {
+describe('the persisted tracking setting', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('is on when no setting has been saved', () => {
     assert.equal(openTrackingSetting(settingFolder()).enabled(), true);
   });
@@ -151,7 +154,7 @@ describe('the persisted tracking setting', () => {
   });
 });
 
-describe('the off switch in the main process', () => {
+describe('the off switch in the main process', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('writes nothing from any window while tracking is off', async () => {
     const { main, bridge } = launch();
     main.setting.setEnabled(false);
@@ -181,7 +184,7 @@ describe('the off switch in the main process', () => {
   });
 });
 
-describe('the tracking controls', () => {
+describe('the tracking controls', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   /** Two launches: the first run's file is finished and moved to sent/, the second's is current. */
   async function withSentAndCurrent() {
     const first = launch();

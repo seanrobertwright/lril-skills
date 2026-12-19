@@ -1,10 +1,10 @@
-//! The recorded Tauri run-file fixture. This test produces a run file through `Tracking`, the
-//! way a Tauri app does (records from the webview over `append`, and Rust-side `track` calls),
-//! and checks it is byte for byte the committed fixture that
+//! The recorded Tauri fixtures. This test produces a run file through `Tracking`, the way a
+//! Tauri app does (records from the webview over `append`, and Rust-side `track` calls), and the
+//! usage-data export zip of it, and checks both are byte for byte the committed fixtures that
 //! `template-tests/analyse-crosscheck.test.mjs` runs the real analyse script over.
 //!
-//! To record the fixture again after a deliberate change to the writer, run
-//! `FEATURE_TRACKING_RECORD_FIXTURE=1 cargo test --test fixture` and commit the new file.
+//! To record the fixtures again after a deliberate change to the writer, run
+//! `FEATURE_TRACKING_RECORD_FIXTURE=1 cargo test --test fixture` and commit the new files.
 
 mod support;
 
@@ -22,6 +22,10 @@ const PAGE: &str = "http://tauri.localhost/index.html";
 
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("fixtures").join(format!("events-2026-12-18-{RUN_ID}.jsonl"))
+}
+
+fn export_fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("fixtures").join(format!("export-{RUN_ID}.zip"))
 }
 
 #[test]
@@ -66,4 +70,12 @@ fn the_rust_writer_produces_the_recorded_tauri_fixture() {
     }
     let recorded = fs::read(fixture_path()).expect("the recorded fixture; record it with FEATURE_TRACKING_RECORD_FIXTURE=1");
     assert_eq!(String::from_utf8(produced).unwrap(), String::from_utf8(recorded).unwrap());
+
+    // The export zip is deterministic: entries are stored and carry a fixed date.
+    let exported = tracking.export().unwrap();
+    if std::env::var_os("FEATURE_TRACKING_RECORD_FIXTURE").is_some() {
+        fs::write(export_fixture_path(), &exported).unwrap();
+    }
+    let recorded_zip = fs::read(export_fixture_path()).expect("the recorded export; record it with FEATURE_TRACKING_RECORD_FIXTURE=1");
+    assert!(exported == recorded_zip, "the export zip differs from the recorded fixture");
 }
