@@ -507,12 +507,15 @@ Setup copies files only. Tell the user what is left, following
 `rewriteRelativeImportExtensions` in the app's `tsconfig.json` either way:
 
 - Electron: call `setupTrackingMain` in the main process, `exposeTracking` in the preload script
-  and `startRendererTracking` in the renderer.
+  and `startRendererTracking` in the renderer, and add the menu items from
+  `createTrackingControls` (the tracking checkbox, "Export usage data" and "Reveal usage data")
+  to the app's menu.
 - Tauri: add the crates under [Tauri wiring](templates/README.md#tauri-wiring) to
   `src-tauri/Cargo.toml`, declare `mod feature_tracking;` in `src-tauri/src/lib.rs`, call
   `setup_tracking` in the builder's `setup` hook with the app's trusted origins, register the
-  two commands with `tauri::generate_handler!`, and call `startWebviewTracking` with Tauri's
-  `invoke` in the webview. Rust code can record events with `track` on the managed `Tracking`;
+  two commands with `tauri::generate_handler!`, register the dialog and opener plugins and add
+  the `usage_data_menu` submenu (the tracking checkbox, "Export usage data" and "Reveal usage
+  data") to the app's menu, and call `startWebviewTracking` with Tauri's `invoke` in the webview. Rust code can record events with `track` on the managed `Tracking`;
   those calls are not type-checked against the plan, so the analysis lists their undeclared
   events as unknown rather than dropping them.
 
@@ -521,7 +524,8 @@ The new plan has no features, so `analyse` refuses it until a feature is added.
 ## Logger templates
 
 `templates/` holds the logger an app copies in: the TypeScript `track()` core, the Electron
-main-process writer, and the Tauri webview sink and Rust writer.
+main-process writer, the Tauri webview sink and Rust writer, and for both runtimes the in-app
+controls: a persisted tracking on/off setting, "Export usage data" and "Reveal usage data".
 [templates/README.md](templates/README.md) describes each file, the template version header,
 and the IPC trust rules.
 

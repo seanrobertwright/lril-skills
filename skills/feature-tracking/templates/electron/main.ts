@@ -1,10 +1,14 @@
-// feature-tracking template: electron/main.ts v1
+// feature-tracking template: electron/main.ts v2
 /**
  * Main-process wiring. Call `setupTrackingMain({ app, ipcMain, isTrustedSender })` once, early in
  * the main process, passing Electron's own `app` and `ipcMain`. It starts the run's session, opens
  * the run's writer in `app.getPath('logs')`, keeps the install id in
- * `<userData>/feature-tracking/install-id`, answers the preload bridge over IPC, and closes the
- * writer on `will-quit`.
+ * `<userData>/feature-tracking/install-id`, opens the persisted tracking setting (see
+ * `setting.ts`), answers the preload bridge over IPC, and closes the writer on `will-quit`.
+ *
+ * The setting is the off switch for every window: while it is off, `append` drops each record
+ * from a trusted sender before parsing it, whatever the window's own `enabled` says, so nothing
+ * is written. Main-process trackers pass `enabled: setting.enabled` to `createTracker`.
  *
  * Renderers get two IPC channels only: `session` and `append`. Every message on them must come
  * from a sender `isTrustedSender` accepts; any other is refused (and, for `append`, reported to
@@ -15,8 +19,9 @@
  * session, and the writer stamps `seq`, so a renderer cannot pose as another run or mark its
  * records as a development build's.
  *
- * `finished`, `markSent` and `export` are not on IPC. The export menu item and any later uploader
- * run in the main process and call the returned `writer` directly.
+ * `finished`, `markSent` and `export` are not on IPC, and neither is the setting. The controls in
+ * `controls.ts` (the tracking checkbox, "Export usage data" and "Reveal usage data") and any later
+ * uploader run in the main process and use the returned `writer` and `setting` directly.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -26,6 +31,8 @@ import { dirname, join } from 'node:path';
 import { parseRecord, startSession } from '../core/track.ts';
 import type { InstallIdStore, Session } from '../core/track.ts';
 import { CHANNELS } from './channels.ts';
+import { openTrackingSetting } from './setting.ts';
+import type { TrackingSetting } from './setting.ts';
 import { createRunWriter } from './writer.ts';
 import type { RunWriter } from './writer.ts';
 
@@ -138,7 +145,7 @@ function fileStore(path: string): InstallIdStore {
   };
 }
 
-export function setupTrackingMain(options: TrackingMainOptions): { session: Session; writer: RunWriter } {
+export function setupTrackingMain(options: TrackingMainOptions): { session: Session; writer: RunWriter; setting: TrackingSetting } {
   const { app, ipcMain } = options;
   const now = options.now ?? Date.now;
   const onError = options.onError ?? ((error: unknown) => console.warn('feature-tracking:', error));
@@ -155,7 +162,9 @@ export function setupTrackingMain(options: TrackingMainOptions): { session: Sess
     if (!trusted) throw new Error('feature-tracking: refused a message from an untrusted sender');
   };
 
-  const ids = startSession({ store: fileStore(join(app.getPath('userData'), 'feature-tracking', 'install-id')) });
+  const folder = join(app.getPath('userData'), 'feature-tracking');
+  const setting = openTrackingSetting(folder);
+  const ids = startSession({ store: fileStore(join(folder, 'install-id')) });
   const session: Session = {
     ...ids,
     app: app.getVersion(),
@@ -172,6 +181,7 @@ export function setupTrackingMain(options: TrackingMainOptions): { session: Sess
   ipcMain.on(CHANNELS.append, (event, value: unknown) => {
     try {
       checkSender(event);
+      if (!setting.enabled()) return;
       const record = parseRecord(value);
       writer.append({
         ...record,
@@ -188,5 +198,5 @@ export function setupTrackingMain(options: TrackingMainOptions): { session: Sess
   });
   app.on('will-quit', () => writer.close());
 
-  return { session, writer };
+  return { session, writer, setting };
 }
