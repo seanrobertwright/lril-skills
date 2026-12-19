@@ -141,7 +141,9 @@ describe('analyse: adoption end to end', () => {
 
       assert.equal(model.inputs.files, 1);
       assert.equal(model.inputs.records, 1);
-      assert.equal(model.inputs.skippedLines, 12);
+      // The v: 2 record is set aside as a newer schema, not skipped.
+      assert.equal(model.inputs.skippedLines, 11);
+      assert.deepEqual(model.inputs.newerSchema, { records: 1, versions: [2] });
       assert.equal(model.people.active, 1);
     });
   });

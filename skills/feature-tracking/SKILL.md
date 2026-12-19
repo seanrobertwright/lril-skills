@@ -44,8 +44,15 @@ The script:
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
   `1.2.3`, and at least one event, and no feature or event id may contain a dot. A malformed plan
   stops the run (exit 2) with every problem listed
-- reads every `.jsonl` file directly in the inbox, `~/.feature-tracking/<app id>/inbox/` by
-  default. Each line is one v1 record. A line that is not a valid v1 record is skipped and counted
+- reads every `.jsonl` file and every `.zip` export at any depth under the inbox,
+  `~/.feature-tracking/<app id>/inbox/` by default, so exports can be dropped in as they arrive.
+  Each line is one record. A zip it cannot read is named in the data notes, and the rest is read
+- skips and counts a line that does not parse or is not a valid v1 record, such as a half-written
+  last line after a crash, and sets aside and counts a record whose `v` is newer than 1
+- keeps one record per (`install`, `run`, `seq`), the first read, so the same export dropped twice
+  or a run sent mid-way and again later counts once. A record with that key but other content is
+  a conflict, counted and listed in the data notes
+- lists event names the plan does not declare, with their counts, in the data notes
 - takes each record's feature from the part of `name` before its first dot
   (`export.finished` belongs to `export`) and counts it as a use when the rest is one of that
   feature's declared events
@@ -55,8 +62,9 @@ The script:
 - reads `ts` as UTC
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
   one row per feature with its adoption, the people who used it out of everyone active, and data
-  notes saying what was read and what was skipped. The page has no external assets and no
-  JavaScript, so it opens offline
+  notes saying what was read, skipped, set aside, de-duplicated and excluded, and which event
+  names the plan does not declare. The page has no external assets and no JavaScript, so it
+  opens offline
 - prints a short Markdown summary to stdout, ending with the report's path
 
 Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking` (the tests do).
