@@ -1,6 +1,6 @@
 ---
 name: feature-tracking
-description: Measure which features of a desktop app (Tauri or Electron) people actually use. Three modes. setup copies the event logger and an empty tracking plan into an Electron app, or upgrades an old copy with consent; instrument adds a feature to the TypeScript tracking plan and puts typed track() calls into its code, for a new or existing feature, including renames, merges, splits and retirement; analyse reads the JSONL run files people exported against the plan and writes an HTML report of each feature's adoption, retention, frequency and completion with a keep, improve, cut or not-enough-data verdict, plus a chat summary. Use for /feature-tracking setup, instrument or analyse; when the user asks to add usage tracking to their app; says "track this feature", "add tracking to X" or "instrument X"; asks to rename, merge, split or retire a tracked feature; or asks "is anyone using X", which features get used, whether to keep or cut a feature, or for a feature usage report.
+description: Measure which features of a desktop app (Tauri or Electron) people actually use. Three modes. setup copies the event logger and an empty tracking plan into a Tauri or Electron app, or upgrades an old copy with consent; instrument adds a feature to the TypeScript tracking plan and puts typed track() calls into its code, for a new or existing feature, including renames, merges, splits and retirement; analyse reads the JSONL run files people exported against the plan and writes an HTML report of each feature's adoption, retention, frequency and completion with a keep, improve, cut or not-enough-data verdict, plus a chat summary. Use for /feature-tracking setup, instrument or analyse; when the user asks to add usage tracking to their app; says "track this feature", "add tracking to X" or "instrument X"; asks to rename, merge, split or retire a tracked feature; or asks "is anyone using X", which features get used, whether to keep or cut a feature, or for a feature usage report.
 ---
 
 # Feature Tracking
@@ -125,7 +125,8 @@ the plan and the code, then check both. The
 - Find the plan as in [analyse](#1-find-the-app-id-and-the-plan): the module that exports
   `plan`, `plan.ts` in the tracking folder (`src/feature-tracking/` by default). When the app
   has none, it is not set up: offer [`setup`](#setup) first.
-- Find the app's tracker: its call to `startRendererTracking<typeof plan>(…)`. `track()` checks
+- Find the app's tracker: its call to `startRendererTracking<typeof plan>(…)` in an Electron
+  renderer or `startWebviewTracking<typeof plan>(…)` in a Tauri webview. `track()` checks
   names and props against the plan only when the tracker is made with `<typeof plan>`; if the
   type argument is missing, say so and add it. If the app makes no tracker yet, setup's wiring
   is unfinished (see [Wire it in](#4-wire-it-in)).
@@ -157,8 +158,10 @@ literal values. The fields (see [Tracking plan](#tracking-plan) for the full rul
   counts and durations. Never send what the person wrote or who they are: no typed text, file
   names, paths or email addresses. Send a length or a count instead. Keep within the record
   limits (`RECORD_LIMITS` in `core/track.ts`: at most 32 props, keys up to 64 characters and
-  string values up to 256): the main process refuses a record over a limit and it is not
-  written.
+  string values up to 256): the writer's side (the Electron main process or the Tauri Rust
+  core) refuses a record over a limit and it is not written. In Tauri, Rust code can also call
+  `track` on the managed `Tracking`; those calls are not type-checked against the plan, so check
+  their names against the entry by hand.
 - **`success`:** `expect`, the tier from [Measures and verdicts](#measures-and-verdicts) (`core`
   for something most people should use most weeks, `occasional` for something used now and
   then, `regular` otherwise); `use`, the events that count as a real use when some events are
@@ -517,7 +520,7 @@ The new plan has no features, so `analyse` refuses it until a feature is added.
 ## Logger templates
 
 `templates/` holds the logger an app copies in: the TypeScript `track()` core, the Electron
-main-process writer, and for Tauri the webview sink and the Rust writer.
+main-process writer, and the Tauri webview sink and Rust writer.
 [templates/README.md](templates/README.md) describes each file, the template version header,
 and the IPC trust rules.
 

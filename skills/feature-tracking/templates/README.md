@@ -39,11 +39,11 @@ The templates import each other with `.ts` extensions. The app's `tsconfig.json`
 `allowImportingTsExtensions` (with `noEmit`, as bundler setups such as Vite use) or
 `rewriteRelativeImportExtensions` (when `tsc` emits the JavaScript).
 
-## IPC and trust
+## Electron IPC and trust
 
-Renderers reach the writer through two IPC channels only: the run's session and `append`. The
-main process refuses a message on either unless the app's `isTrustedSender(event)` accepts its
-sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
+In Electron, renderers reach the writer through two IPC channels only: the run's session and
+`append`. The main process refuses a message on either unless the app's
+`isTrustedSender(event)` accepts its sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
 
 ```ts
 setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') });
