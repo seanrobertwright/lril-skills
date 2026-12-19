@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /**
  * feature-tracking analyse: read the run files in an app's inbox and its tracking plan, and write
- * a self-contained HTML report of each feature's adoption.
+ * a self-contained HTML report of each feature's measures and verdict.
  *
- *     node analyse.mjs <app id> --plan <plan file> [--from <folder>] [--json]
+ *     node analyse.mjs <app id> --plan <plan file> [--from <folder>] [--window <weeks>]
+ *       [--until <YYYY-MM-DD>] [--json]
  *
+ * The report covers the trailing `--window` ISO weeks (default 8) ending with the UTC day
+ * `--until` (default today, UTC).
  * The inbox is `~/.feature-tracking/<app id>/inbox/` (or `$FEATURE_TRACKING_HOME/<app id>/inbox/`)
  * unless `--from` names another folder. The report is always written to the app's own
  * `reports/` folder, `~/.feature-tracking/<app id>/reports/`. The chat summary goes to stdout;
@@ -17,7 +20,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { InputError, dataHome, parseArgs, resolveInbox, resolvePlanFile } from './lib/args.mjs';
-import { fileStamp } from './lib/dates.mjs';
+import { fileStamp, utcDayStart } from './lib/dates.mjs';
 import { buildModel } from './lib/model.mjs';
 import { loadPlan, requireTypeStripping } from './lib/plan.mjs';
 import { readInbox } from './lib/records.mjs';
@@ -36,7 +39,8 @@ export async function main(argv, { env = process.env, nowMs = Date.now() } = {})
   const reports = path.join(home, args.app, 'reports');
   fs.mkdirSync(reports, { recursive: true });
   const htmlPath = path.join(reports, `feature-tracking-${fileStamp(nowMs)}.html`);
-  const model = { ...buildModel({ app: args.app, plan, inbox, folder, nowMs }), htmlPath };
+  const untilMs = args.untilMs ?? utcDayStart(nowMs);
+  const model = { ...buildModel({ app: args.app, plan, inbox, folder, nowMs, weeks: args.weeks, untilMs }), htmlPath };
   fs.writeFileSync(htmlPath, renderHtml(model));
   return { model, htmlPath, summary: renderMarkdown(model, htmlPath), json: args.json };
 }
