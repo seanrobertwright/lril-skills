@@ -3,25 +3,32 @@
  * `--json` output read only this.
  *
  * - A person (the unit) is the record's `user` label, trimmed, when set, and its install otherwise.
+ * - Each record's name is first resolved through the plan's aliases (see `aliases.mjs`), whatever
+ *   app version sent it, so every later step sees only current names.
  * - Records with `dev: true` are left out of every count except `inputs.devExcluded`.
  * - The window is the trailing `weeks` ISO weeks ending with the UTC day `untilMs`. Records
  *   outside it are counted in `window.recordsOutside` and left out of everything else.
  * - Active people are the units with any record in the window.
  * - A unit is eligible for a feature from its first record in the window on an app version at or
- *   above the feature's `added`. Only those qualifying records count toward the feature.
+ *   above the feature's `added` (and, for a retired feature, below its `retired`). Only those
+ *   qualifying records count toward the feature.
  * - Exposure is the whole days from a feature's first qualifying record to the last record in
- *   the window.
+ *   the window (for a retired feature, to its last qualifying record).
  * - Uses are qualifying records naming one of the feature's use events (`success.use`, or all of
  *   its events). Adopters are eligible units with a use.
  * - Adoption: adopters out of eligible units. Retention: adopters with uses in two or more ISO
  *   weeks, out of adopters. Frequency: the median, over adopters, of uses per ISO week in which
  *   the adopter has a qualifying record. Completion, when the plan names `success.start` and
  *   `success.finish`: finishes out of starts, with finishes capped at starts.
+ * - A retired feature is measured the same way but has no verdict: it is listed in `retired`
+ *   instead of `features`.
  * - Unknown events are the names of records in the window (dev records excluded) that are not a
- *   declared event of a plan feature, with how many records carry each, most first and then by
- *   name. The ingestion counts in `inputs` (files, records, duplicates, conflicts, skipped lines,
+ *   declared event of a plan feature (retired ones included), even through aliases, with how
+ *   many records carry each, most first and then by name. The ingestion counts in `inputs` (files, records, duplicates, conflicts, skipped lines,
  *   newer-schema records, dev records) cover everything read, whatever its date.
  */
+
+import { applyAliases } from './aliases.mjs';
 
 import { DAY_MS, isoDay, isoTimestamp, isoWeekStart, trailingWeeks } from './dates.mjs';
 import { median } from './stats.mjs';
@@ -33,13 +40,17 @@ export function unitOf(record) {
   return typeof record.user === 'string' && record.user.trim() !== '' ? `user:${record.user.trim()}` : `install:${record.install}`;
 }
 
-/** Names of `records` that no plan feature declares, as `[{ name, count }]`, most first. */
+/**
+ * Names of `records` that the plan does not know, as `[{ name, count }]`, most first. A name is
+ * known when it, or what its aliases resolve it to, is a declared event of any plan feature,
+ * retired ones included. Each name is listed as the record sent it.
+ */
 function unknownEvents(plan, records) {
-  const declared = new Map(plan.features.map((f) => [f.id, new Set(f.events)]));
   const counts = new Map();
   for (const r of records) {
-    if (declared.get(r.feature)?.has(r.event)) continue;
-    counts.set(r.name, (counts.get(r.name) ?? 0) + 1);
+    const sent = r.formerName ?? r.name;
+    if (plan.isKnown(sent)) continue;
+    counts.set(sent, (counts.get(sent) ?? 0) + 1);
   }
   return [...counts]
     .map(([name, count]) => ({ name, count }))
@@ -47,8 +58,8 @@ function unknownEvents(plan, records) {
 }
 
 /**
- * Per unit, per app version: the first record's time and the ISO weeks with records.
- * Returns `Map<unit, Map<version, { firstMs, weeks: Set<weekStartMs> }>>`.
+ * Per unit, per app version: the first and last records' times and the ISO weeks with records.
+ * Returns `Map<unit, Map<version, { firstMs, lastMs, weeks: Set<weekStartMs> }>>`.
  */
 function versionsByUnit(records) {
   const units = new Map();
@@ -57,44 +68,58 @@ function versionsByUnit(records) {
     if (!units.has(unit)) units.set(unit, new Map());
     const versions = units.get(unit);
     const info = versions.get(r.app);
-    if (info === undefined) versions.set(r.app, { firstMs: r.tsMs, weeks: new Set([isoWeekStart(r.tsMs)]) });
+    if (info === undefined) versions.set(r.app, { firstMs: r.tsMs, lastMs: r.tsMs, weeks: new Set([isoWeekStart(r.tsMs)]) });
     else {
       if (r.tsMs < info.firstMs) info.firstMs = r.tsMs;
+      if (r.tsMs > info.lastMs) info.lastMs = r.tsMs;
       info.weeks.add(isoWeekStart(r.tsMs));
     }
   }
   return units;
 }
 
-/** The units eligible for a feature added in `added`: `Map<unit, { firstMs, activeWeeks }>`. */
-function eligibleUnits(units, added) {
+/** True when app `version` qualifies for feature `f`: at or above `added`, below any `retired`. */
+function qualifies(version, f) {
+  return atLeast(version, f.added) && (f.retired === null || !atLeast(version, f.retired));
+}
+
+/** The units eligible for feature `f`: `Map<unit, { firstMs, lastMs, activeWeeks }>`. */
+function eligibleUnits(units, f) {
   const eligible = new Map();
   for (const [unit, versions] of units) {
     let firstMs = null;
+    let lastMs = null;
     const activeWeeks = new Set();
     for (const [version, info] of versions) {
-      if (!atLeast(version, added)) continue;
+      if (!qualifies(version, f)) continue;
       if (firstMs === null || info.firstMs < firstMs) firstMs = info.firstMs;
+      if (lastMs === null || info.lastMs > lastMs) lastMs = info.lastMs;
       for (const week of info.weeks) activeWeeks.add(week);
     }
-    if (firstMs !== null) eligible.set(unit, { firstMs, activeWeeks });
+    if (firstMs !== null) eligible.set(unit, { firstMs, lastMs, activeWeeks });
   }
   return eligible;
 }
 
 function featureModel(f, units, records, lastMs) {
   const { tier, use, start, finish, bars } = f.success;
-  const eligible = eligibleUnits(units, f.added);
+  const eligible = eligibleUnits(units, f);
   let firstMs = null;
-  for (const { firstMs: ms } of eligible.values()) if (firstMs === null || ms < firstMs) firstMs = ms;
-  const exposureDays = firstMs === null ? 0 : Math.floor((lastMs - firstMs) / DAY_MS);
+  let lastQualifyingMs = null;
+  for (const unit of eligible.values()) {
+    if (firstMs === null || unit.firstMs < firstMs) firstMs = unit.firstMs;
+    if (lastQualifyingMs === null || unit.lastMs > lastQualifyingMs) lastQualifyingMs = unit.lastMs;
+  }
+  // A retired feature's exposure ends at its last record from a version before `retired`.
+  const endMs = f.retired === null ? lastMs : lastQualifyingMs;
+  const exposureDays = firstMs === null ? 0 : Math.floor((endMs - firstMs) / DAY_MS);
 
   const useEvents = new Set(use);
   const perUnit = new Map();
   let starts = 0;
   let finishes = 0;
   for (const r of records) {
-    if (!atLeast(r.app, f.added)) continue;
+    if (!qualifies(r.app, f)) continue;
     if (start !== null && r.event === start) starts += 1;
     if (finish !== null && r.event === finish) finishes += 1;
     if (!useEvents.has(r.event)) continue;
@@ -122,10 +147,12 @@ function featureModel(f, units, records, lastMs) {
       : { finishes: null, starts: null, ...rateMeasure(0, 0, null) },
   };
 
+  const shared = { id: f.id, description: f.description, added: f.added };
+  if (f.retired !== null) {
+    return { ...shared, retired: f.retired, events: f.events, tier, use, eligible: eligible.size, exposureDays, measures };
+  }
   return {
-    id: f.id,
-    description: f.description,
-    added: f.added,
+    ...shared,
     events: f.events,
     tier,
     use,
@@ -137,7 +164,7 @@ function featureModel(f, units, records, lastMs) {
 }
 
 export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs }) {
-  const live = inbox.records.filter((r) => !r.dev);
+  const live = applyAliases(inbox.records, plan).filter((r) => !r.dev);
   const { fromMs, toMs } = trailingWeeks(untilMs, weeks);
 
   const byFeature = new Map();
@@ -157,11 +184,13 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs }) 
 
   const units = versionsByUnit(inWindow);
   const installs = new Set(inWindow.map((r) => r.install));
-  const features = plan.features.map((f) => {
+  const measured = plan.features.map((f) => {
     const declared = new Set(f.events);
     const records = (byFeature.get(f.id) ?? []).filter((r) => declared.has(r.event));
     return featureModel(f, units, records, lastInWindow ?? 0);
   });
+  const features = measured.filter((f) => f.retired === undefined);
+  const retired = measured.filter((f) => f.retired !== undefined);
 
   return {
     app,
@@ -183,5 +212,6 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs }) 
     unknownEvents: unknownEvents(plan, inWindow),
     people: { active: units.size, installs: installs.size },
     features,
+    retired,
   };
 }

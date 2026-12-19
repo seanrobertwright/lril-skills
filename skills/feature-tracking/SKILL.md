@@ -46,8 +46,9 @@ The script:
   with a message saying what is wrong
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
   `1.2.3`, and at least one event, and no feature or event id may contain a dot. The optional
-  `success` object is checked too (see [Tracking plan](#tracking-plan)). A malformed plan stops
-  the run (exit 2) with every problem listed
+  `success`, `formerly`, `retired` and `props` are checked too (see
+  [Tracking plan](#tracking-plan)). A malformed plan stops the run (exit 2) with every problem
+  listed
 - reads every `.jsonl` file and every `.zip` export at any depth under the inbox,
   `~/.feature-tracking/<app id>/inbox/` by default, so exports can be dropped in as they arrive.
   Each line is one record. A zip it cannot read, or one that would unpack past the size limits
@@ -62,7 +63,8 @@ The script:
   aside and counted once however many times the same line is read, and none of its other fields
   are used
 - takes each record's feature from the part of `name` before its first dot
-  (`export.finished` belongs to `export`)
+  (`export.finished` belongs to `export`), after reading old names as their current ones through
+  the plan's `formerly` aliases, whatever app version sent the record
 - counts people by the record's `user` label when the app sets one, and by `install` otherwise,
   so one person on two machines counts once
 - leaves out every record with `dev: true`, so the developer's own test clicks never count, and
@@ -72,11 +74,13 @@ The script:
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
   one row per feature with its tier, eligible people, days of exposure, each measure (counts
   first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes.
-  A firm verdict's pill is solid; a leaning one is dashed and reads "Leaning …". The page has no
-  external assets and no JavaScript, so it opens offline. The data notes say what was read,
-  skipped, set aside, de-duplicated and excluded across everything read, whatever its date, and
-  list the event names the plan does not declare, with their counts, among the non-dev records
-  in the window
+  Retired features are not in the table: a "Retired" list after it gives each one's last measured
+  numbers. A firm verdict's pill is solid; a leaning one is dashed and reads "Leaning …". The page
+  has no external assets and no JavaScript, so it opens offline. The data notes say what was
+  read, skipped, set aside, de-duplicated and excluded across everything read, whatever its date,
+  and list the event names the plan does not declare, with their counts, among the non-dev
+  records in the window. An old name the plan lists in a `formerly`, and an event of a retired
+  feature, is never listed there
 - prints a short Markdown summary to stdout, ending with the report's path
 
 Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking` (the tests do).
@@ -133,6 +137,8 @@ Verdicts, applied in order:
 The `--json` model carries, per feature, `tier`, `use`, `eligible`, `exposureDays`, a `measures`
 object (each with its counts, `rate` or `value`, `interval`, `bar`, `state` and `met`) and a
 `verdict` with `kind`, `leaning`, `reasons` and the `borderline` measures it rests on.
+Retired features are in a separate `retired` list with `retired` (the version), the same counts
+and `measures`, and no `verdict`.
 
 ## Record format (v1)
 
@@ -173,6 +179,61 @@ export const plan = {
 
 An unknown tier or key, a `use`, `start` or `finish` naming an undeclared event, `start` without
 `finish`, a `completion` bar without both, or an out-of-range bar fails plan validation.
+
+An event's `props` maps each prop to `'string'`, `'number'`, `'boolean'` or a list of strings,
+such as `['pdf', 'csv']`. Any other type fails plan validation, as does a feature or event key
+the plan does not define.
+
+### Renames, merges, splits and retirement
+
+Feature ids are internal keys: renaming a feature in the UI only edits its `description`. When
+an id or an event name does change, the plan keeps the history with `formerly`:
+
+```ts
+export const plan = {
+  calm: {
+    description: 'Hide everything but the current paragraph',
+    added: '0.3.0',
+    formerly: ['zen', 'focus'],
+    events: { entered: {}, finished: { formerly: ['done'] } },
+  },
+  labels: {
+    description: 'Label a document',
+    added: '0.5.0',
+    formerly: ['tags'],
+    events: { applied: { formerly: ['tags.added'] }, removed: {} },
+  },
+  print: {
+    description: 'Print the document',
+    added: '0.1.0',
+    retired: '0.9.0',
+    events: { printed: {} },
+  },
+} as const;
+```
+
+- **Rename a feature:** list every past id in the new entry's `formerly`, as one flat list
+  (`calm` was `zen`, then `focus`). Records named `zen.entered` or `focus.entered` are read as
+  `calm.entered`. Like every record, they count only when sent from a version at or after the
+  entry's `added`, so keep the feature's original `added` when you change its id.
+- **Rename an event:** list its past names in the event's `formerly`. A short name (`done`) is
+  read within the feature and its past ids, so `focus.done` counts as `calm.finished`.
+- **Merge:** the surviving entry lists the old feature in `formerly`, and the old entry is
+  removed. When an event also changed name, its `formerly` names the full old event
+  (`tags.added`). A person who used either feature counts once. Exposure keeps the surviving
+  entry's own `added`: the old feature's records count only from versions at or after it.
+- **Split:** retire the old feature and add the new ones; each new feature counts from its own
+  `added`.
+- **Retire:** add `retired: '<version>'`, later than `added`. The feature leaves the verdict
+  table and is listed under "Retired" with its last measured numbers. Its events stay known, and
+  its records from versions at or after `retired` are ignored. Its exposure ends at the last
+  record from a version before `retired`.
+
+Aliases apply before any measure. The plan fails validation when an id is both a live feature
+and someone's former id, when an event name is both live and a former name, when two entries
+claim the same former id or name (including a full former event name under another feature's
+former id, such as `focus.done` when `calm` lists `focus`), or when a `formerly` entry is not a
+valid id or name.
 
 ## Logger templates
 

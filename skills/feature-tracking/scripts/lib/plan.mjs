@@ -3,7 +3,14 @@
  * with Node's built-in type stripping and checked before any record is read.
  *
  * This checks each feature: a non-empty description, an `added` version like `1.2.3`, at least
- * one event, and no dot in a feature or event id (an event's full name is `<feature>.<event>`).
+ * one event, no dot in a feature or event id (an event's full name is `<feature>.<event>`), and no
+ * key it does not know. It checks the optional fields:
+ *
+ * - `retired`: the version a feature was retired in, like `1.2.3`, later than `added`
+ * - `formerly`, on a feature or an event: its past ids or names, and the conflicts between them
+ *   (see `aliases.mjs`)
+ * - an event's `props`: each a type of `'string'`, `'number'`, `'boolean'` or a list of strings
+ *
  * It also checks the optional `success` object and resolves each feature's bars:
  *
  * - `expect`: the tier, `core`, `regular` or `occasional` (default `regular`)
@@ -15,8 +22,10 @@
 
 import { pathToFileURL } from 'node:url';
 
+import { buildNames } from './aliases.mjs';
 import { InputError } from './args.mjs';
 import { COMPLETION_BAR, DEFAULT_TIER, TIERS, TIER_BARS } from './verdict.mjs';
+import { atLeast } from './versions.mjs';
 
 /** The Node versions where type stripping is on by default. */
 export const TYPE_STRIPPING_NODE = 'Node.js 22.18 or newer (23.6 or newer on the 23 line)';
@@ -41,6 +50,10 @@ function planError(file, problems) {
   return new InputError(`tracking plan ${file} is not valid:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
 }
 
+const FEATURE_KEYS = new Set(['description', 'added', 'retired', 'formerly', 'success', 'events']);
+const EVENT_KEYS = new Set(['props', 'formerly']);
+const PROP_TYPES = new Set(['string', 'number', 'boolean']);
+
 const SUCCESS_KEYS = new Set(['expect', 'use', 'start', 'finish', 'adoption', 'retention', 'frequency', 'completion']);
 
 function isRateBar(value) {
@@ -49,6 +62,72 @@ function isRateBar(value) {
 
 function shown(value) {
   return typeof value === 'string' ? JSON.stringify(value) : String(value);
+}
+
+/** A plan value as JSON for a message, or as plain text when it has no JSON form. */
+function shownJson(value) {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function isPropType(type) {
+  if (typeof type === 'string') return PROP_TYPES.has(type);
+  return Array.isArray(type) && type.length > 0 && type.every((v) => typeof v === 'string');
+}
+
+/** True for an event's short former name (`done`) or a full one (`tags.added`). */
+function isEventName(name) {
+  if (typeof name !== 'string') return false;
+  const parts = name.split('.');
+  return parts.length <= 2 && parts.every((part) => part !== '');
+}
+
+/** True for a feature id: a non-empty string without a dot. */
+function isFeatureId(name) {
+  return typeof name === 'string' && name !== '' && !name.includes('.');
+}
+
+/**
+ * Check a `formerly` list at `where`, pushing each problem onto `problems`. Returns the distinct
+ * valid entries.
+ */
+function checkFormerly(where, formerly, isValid, kind, problems) {
+  if (formerly === undefined) return [];
+  if (!Array.isArray(formerly)) {
+    problems.push(`${where}: formerly must be a list of former ${kind === 'feature' ? 'feature ids' : 'event names'}`);
+    return [];
+  }
+  const out = [];
+  for (const name of formerly) {
+    if (isValid(name)) out.push(name);
+    else if (kind === 'feature') problems.push(`${where}: formerly names ${shown(name)}, which is not a feature id`);
+    else problems.push(`${where}: formerly names ${shown(name)}, which is neither an event id nor a full event name like feature.event`);
+  }
+  return [...new Set(out)];
+}
+
+/** Check one event entry at `<id>.<eventId>`. Returns its former names. */
+function checkEvent(where, entry, problems) {
+  for (const key of Object.keys(entry)) {
+    if (!EVENT_KEYS.has(key)) problems.push(`${where}: unknown key ${shown(key)}`);
+  }
+  if (Object.hasOwn(entry, 'props')) {
+    if (!isPlainObject(entry.props)) problems.push(`${where}: props must be an object`);
+    else {
+      for (const [prop, type] of Object.entries(entry.props)) {
+        if (!isPropType(type)) {
+          problems.push(
+            `${where}: prop ${shown(prop)} has an unknown type ${shownJson(type)}; ` +
+              `use 'string', 'number', 'boolean' or a list of strings`,
+          );
+        }
+      }
+    }
+  }
+  return checkFormerly(where, entry.formerly, isEventName, 'event', problems);
 }
 
 /**
@@ -116,9 +195,12 @@ function checkSuccess(id, success, eventIds, problems) {
 }
 
 /**
- * Check a plan object. Returns `{ features: [{ id, description, added, events, success }] }` in
- * plan order, where `events` lists the event ids and `success` is what `checkSuccess` resolves;
- * or throws an InputError naming every problem.
+ * Check a plan object. Returns `{ features, resolve, isKnown }`, or throws an InputError naming
+ * every problem. `features` is `[{ id, description, added, retired, formerly, events, success }]`
+ * in plan order, retired features included, where `retired` is a version or null, `formerly`
+ * lists former feature ids, `events` lists the event ids and `success` is what `checkSuccess`
+ * resolves. `resolve(name)` gives a record name's current full name through the aliases, and
+ * `isKnown(name)` says whether that is an event the plan declares.
  */
 export function validatePlan(raw, file) {
   if (!isPlainObject(raw)) throw planError(file, ['`plan` must be an object of features']);
@@ -134,6 +216,9 @@ export function validatePlan(raw, file) {
       problems.push(`${id}: must be an object`);
       continue;
     }
+    for (const key of Object.keys(entry)) {
+      if (!FEATURE_KEYS.has(key)) problems.push(`${id}: unknown key ${shown(key)}`);
+    }
     const { description, added, events, success } = entry;
     if (typeof description !== 'string' || description.trim() === '') {
       problems.push(`${id}: description must be a non-empty string`);
@@ -141,17 +226,38 @@ export function validatePlan(raw, file) {
     if (typeof added !== 'string' || !VERSION_RE.test(added)) {
       problems.push(`${id}: added must be a version like 1.2.3`);
     }
+    let retired = null;
+    if (Object.hasOwn(entry, 'retired')) {
+      if (typeof entry.retired !== 'string' || !VERSION_RE.test(entry.retired)) {
+        problems.push(`${id}: retired must be a version like 1.2.3`);
+      } else if (typeof added === 'string' && VERSION_RE.test(added) && atLeast(added, entry.retired)) {
+        problems.push(`${id}: retired (${entry.retired}) must be a later version than added (${added})`);
+      } else retired = entry.retired;
+    }
+    const formerly = checkFormerly(id, entry.formerly, isFeatureId, 'feature', problems);
+    const eventFormerly = new Map();
     const eventIds = isPlainObject(events) ? Object.keys(events) : [];
     if (eventIds.length === 0) problems.push(`${id}: events must declare at least one event`);
     for (const eventId of eventIds) {
       if (eventId === '') problems.push(`${id}: an event id must not be empty`);
       if (eventId.includes('.')) problems.push(`${id}: event id "${eventId}" must not contain "."`);
       if (!isPlainObject(events[eventId])) problems.push(`${id}: event "${eventId}" must be an object`);
+      else eventFormerly.set(eventId, checkEvent(`${id}.${eventId}`, events[eventId], problems));
     }
-    features.push({ id, description, added, events: eventIds, success: checkSuccess(id, success, eventIds, problems) });
+    features.push({
+      id,
+      description,
+      added,
+      retired,
+      formerly,
+      eventFormerly,
+      events: eventIds,
+      success: checkSuccess(id, success, eventIds, problems),
+    });
   }
+  const { resolve, isKnown } = buildNames(features, problems);
   if (problems.length > 0) throw planError(file, problems);
-  return { features };
+  return { features: features.map(({ eventFormerly, ...f }) => f), resolve, isKnown };
 }
 
 /** Load and check the plan module at the absolute path `file`. */
