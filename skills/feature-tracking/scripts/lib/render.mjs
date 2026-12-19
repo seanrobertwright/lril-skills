@@ -3,9 +3,10 @@
  * JavaScript) and to a short Markdown summary for chat. Each feature row shows its measures,
  * counts first, and a verdict pill (solid when firm, dashed and "Leaning ..." when leaning) with
  * its reasons. Retired features follow the table in a "Retired" list with their last measured
- * numbers and no verdict.
+ * numbers and no verdict. A feature with qualitative notes gets a "Notes" line after its reasons,
+ * a `<details>` that expands to the notes dated in the window.
  *
- * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
+ * Feature ids, event names, descriptions, notes and inbox file names come from the plan, the records and
  * the inbox, so every value passes through esc(), every link through safeHref(), and the page
  * carries a CSP that allows only its own hashed stylesheet.
  */
@@ -139,13 +140,14 @@ function cell(lines, state) {
   return `<td class="measure ${esc(state)}">${body}</td>`;
 }
 
-function verdictCell({ verdict }) {
+function verdictCell(f) {
+  const { verdict } = f;
   const style = verdict.leaning ? 'leaning' : 'firm';
   const pill = `<span class="pill ${esc(verdict.kind)} ${style}">${esc(verdictLabel(verdict))}</span>`;
   const reasons = verdict.reasons.map((r) => `<span class="reason">${esc(r)}</span>`).join('');
   const borderline =
     verdict.borderline.length > 0 ? `<span class="note">Borderline: ${esc(verdict.borderline.join(', '))}</span>` : '';
-  return `<td>${pill}${reasons}${borderline}</td>`;
+  return `<td>${pill}${reasons}${borderline}${notesBlock(f.notes)}</td>`;
 }
 
 function featureRow(f) {
@@ -174,7 +176,7 @@ function retiredItem(f) {
   if (completion.starts !== null) {
     parts.push(`Completion: ${completion.rate === null ? 'no starts' : `${completion.finishes} of ${completion.starts} (${percent(completion.rate)})`}.`);
   }
-  return `<li><span class="id">${esc(f.id)}</span> ${esc(f.description)}<span class="events">${esc(parts.join(' '))}</span></li>`;
+  return `<li><span class="id">${esc(f.id)}</span> ${esc(f.description)}<span class="events">${esc(parts.join(' '))}</span>${notesBlock(f.notes)}</li>`;
 }
 
 function retiredSection(retired) {
@@ -192,6 +194,46 @@ function cappedList(items, total) {
   const more = total - items.length;
   const tail = more > 0 ? `\n<li>and ${esc(more)} more</li>` : '';
   return `<ul>\n${items.map((item) => `<li>${item}</li>`).join('\n')}${tail}\n</ul>`;
+}
+
+/**
+ * A feature's qualitative notes: a "Notes (n, k earlier, j later)" line that expands to the notes
+ * dated in the window, a plain line when none are in it, or nothing when the feature has none.
+ */
+function notesBlock({ shown, earlier, later }) {
+  if (shown.length + earlier + later === 0) return '';
+  const counts = [String(shown.length)];
+  if (earlier > 0) counts.push(`${earlier} earlier`);
+  if (later > 0) counts.push(`${later} later`);
+  const label = `Notes (${counts.join(', ')})`;
+  if (shown.length === 0) return `<p class="notes">${esc(label)}</p>`;
+  const items = shown.map((n) => `<li><span class="note-date">${esc(n.date)}</span> ${esc(n.text)}</li>`).join('');
+  return `<details class="notes"><summary>${esc(label)}</summary><ul>${items}</ul></details>`;
+}
+
+/** The data-notes items about notes.md: a read error, unmatched headings and set-aside bullets. */
+function notesDataItems({ error, unmatched, setAside }) {
+  const items = [];
+  if (error !== null) items.push(`<li>${esc(error)}</li>`);
+  if (unmatched.length > 0) {
+    items.push(
+      `<li>Notes headings that match no feature, so their bullets are not shown: ${esc(unmatched.length)}\n${cappedList(
+        unmatched.slice(0, MAX_LISTED).map((u) => `<span class="id">${esc(u.heading)}</span>: ${esc(count(u.bullets, 'bullet'))}`),
+        unmatched.length,
+      )}</li>`,
+    );
+  }
+  if (setAside.length > 0) {
+    items.push(
+      `<li>Note bullets set aside: ${esc(setAside.length)}\n${cappedList(
+        setAside
+          .slice(0, MAX_LISTED)
+          .map((b) => `line ${esc(b.line)}${b.heading === null ? '' : ` (${esc(b.heading)})`}: ${esc(b.reason)}: <span class="id">${esc(b.text)}</span>`),
+        setAside.length,
+      )}</li>`,
+    );
+  }
+  return items.map((item) => `${item}\n`).join('');
 }
 
 /** The data notes: what was read, and everything set aside, skipped or not in the plan. */
@@ -237,7 +279,7 @@ ${conflictItem}
 ${unreadableItem}
 <li>Dev records excluded: ${esc(inputs.devExcluded)}</li>
 ${unknownItem}
-</ul>`;
+${notesDataItems(model.notes)}</ul>`;
 }
 
 /** The whole report page. */
