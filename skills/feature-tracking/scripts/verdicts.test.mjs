@@ -21,6 +21,7 @@ const TRY_BUT_LEAVE = "People try it but don't come back.";
 const HARD_TO_FIND = 'People who find it keep using it, so it may be hard to find.';
 const FEW_AND_RARE = 'Few people use it, and those who do rarely return.';
 const NO_FINISH = "People start it but don't finish.";
+const KEEP = 'Every judged measure is at or above its bar.';
 
 // Four ISO weeks of activity, each starting on a Monday.
 const WEEKS = ['2026-11-02', '2026-11-09', '2026-11-16', '2026-11-23'];
@@ -115,7 +116,7 @@ describe('analyse: verdicts from the prototype counts', { skip: SKIP_WITHOUT_STR
     assert.equal(f.tier, 'core');
     assert.equal(f.eligible, 9);
     assert.equal(f.exposureDays, 27);
-    assert.deepEqual(f.verdict, { kind: 'keep', leaning: false, reasons: ['Meets every bar.'], borderline: [] });
+    assert.deepEqual(f.verdict, { kind: 'keep', leaning: false, reasons: [KEEP], borderline: [] });
     assert.equal(f.measures.adoption.adopters, 9);
     assert.equal(f.measures.adoption.state, 'meets');
     assert.equal(f.measures.retention.retained, 9);
@@ -127,7 +128,7 @@ describe('analyse: verdicts from the prototype counts', { skip: SKIP_WITHOUT_STR
   it('gives a leaning keep when a met measure is borderline', () => {
     const { model } = fixtureModel();
     const f = feature(model, 'export');
-    assert.deepEqual(f.verdict, { kind: 'keep', leaning: true, reasons: ['Meets every bar.'], borderline: ['completion'] });
+    assert.deepEqual(f.verdict, { kind: 'keep', leaning: true, reasons: [KEEP], borderline: ['completion'] });
     assert.equal(f.measures.adoption.adopters, 7);
     assert.equal(f.measures.retention.retained, 6);
     assert.equal(f.measures.retention.adopters, 7);
@@ -239,12 +240,44 @@ describe('analyse: verdicts from the prototype counts', { skip: SKIP_WITHOUT_STR
     assert.match(html, /<span class="pill not-enough-data firm">Not enough data<\/span>/);
     assert.match(html, /\.pill\.leaning \{[^}]*dashed/);
     assert.match(html, /People try it but don&#39;t come back\./);
-    assert.match(html, /Borderline: completion/);
-    assert.match(html, /8 of 9 \(89%\)/);
-    assert.match(html, /90% range 62%–97%/);
+    assert.match(html, /Leaning because borderline: completion/);
+    assert.match(html, /8 of 9 · 89%/);
+    assert.match(html, /90% range 62% to 97%/);
     assert.match(html, /not judged/);
     assert.match(summary, /`tags`: 8 of 9 people \(89%\) used it\. Leaning improve: People try it but don't come back\./);
-    assert.match(summary, /`search`: 9 of 9 people \(100%\) used it\. Keep: Meets every bar\./);
+    assert.match(summary, /`search`: 9 of 9 people \(100%\) used it\. Keep: Every judged measure is at or above its bar\./);
+  });
+
+  it('draws the evidence matrix for every verdict: charts, counts, empty cells, header and legend', () => {
+    const { html } = fixtureModel();
+    const row = (id) => {
+      const start = html.indexOf(`<span class="id">${id}</span>`);
+      assert.ok(start >= 0, id);
+      return html.slice(html.lastIndexOf('<tr>', start), html.indexOf('</tr>', start));
+    };
+    for (const id of ['search', 'export', 'tags', 'templates', 'focus', 'share-link', 'comments', 'import', 'print']) {
+      const r = row(id);
+      assert.match(r, /<svg class="chart" role="img" aria-label="Adoption: \d+% \(\d+ of \d+\), 90% range \d+% to \d+%, bar \d+%, (clearly meets|borderline|clearly misses)"/, id);
+      assert.match(r, /<circle class="dot"[^>]*>/, id);
+      assert.match(r, /<line class="range"[^>]*>/, id);
+      assert.match(r, /<line class="tick"[^>]*>/, id);
+      assert.match(r, /<span class="pill /, id);
+    }
+    // Every fixture feature has fewer than 20 eligible people, so counts come first.
+    assert.match(row('tags'), /<span class="count">8 of 9 · 89%<\/span>/);
+    assert.match(row('focus'), /<span class="count">1 of 9 · 11%<\/span>/);
+    // No completion pair: not judged. One adopter who never returned still has a retention chart.
+    assert.match(row('search'), /<td class="measure not-judged"><span class="empty">not judged<\/span><\/td>/);
+    assert.match(row('focus'), /aria-label="Retention: 0% \(0 of 1\)/);
+    // Frequency: the median coloured by state, with its bar.
+    assert.match(row('print'), /<td class="measure misses"><span><span class="value">1<\/span> uses per active week<\/span><span class="bar">bar 3 per week, clearly misses<\/span>/);
+    // Header and legend.
+    assert.match(html, /<h1>Feature tracking: demo-app<\/h1>/);
+    assert.match(html, /Window: the 8 ISO weeks from 2026-10-12 to 2026-11-30/);
+    assert.match(html, /9 people active on 9 installs\. \d+ distinct records kept from 1 run file\. Dev builds are excluded\./);
+    assert.match(html, /<ul class="legend" aria-label="How to read the charts">/);
+    assert.doesNotMatch(html, /<script/i);
+    assert.doesNotMatch(html, /\sstyle="/i);
   });
 });
 
@@ -402,7 +435,7 @@ describe('analyse: success and window checks', { skip: SKIP_WITHOUT_STRIPPING },
         record({ install: 'late', ts: ts('2026-12-01', 0), name: 'search.run' }),
       ]);
       const { model } = analyseJson(home, VERDICT_PLAN, ['--window', '2', '--until', '2026-11-30']);
-      assert.deepEqual(model.window, { weeks: 2, from: '2026-11-23', to: '2026-11-30', recordsOutside: 2 });
+      assert.deepEqual(model.window, { weeks: 2, from: '2026-11-23', to: '2026-11-30', days: 8, recordsOutside: 2 });
       assert.equal(model.people.active, 2);
       assert.equal(feature(model, 'search').measures.adoption.adopters, 1);
       assert.equal(feature(model, 'search').eligible, 2);
@@ -413,7 +446,7 @@ describe('analyse: success and window checks', { skip: SKIP_WITHOUT_STRIPPING },
     withTempDir((home) => {
       writeRunFile(inboxFor(home, APP), 'events.jsonl', [record({ install: 'a', ts: ts('2026-11-30') })]);
       const { model } = analyseJson(home, VERDICT_PLAN, ['--until', '2026-12-18']);
-      assert.deepEqual(model.window, { weeks: 8, from: '2026-10-26', to: '2026-12-18', recordsOutside: 0 });
+      assert.deepEqual(model.window, { weeks: 8, from: '2026-10-26', to: '2026-12-18', days: 54, recordsOutside: 0 });
     });
   });
 });
