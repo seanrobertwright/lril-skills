@@ -209,3 +209,6 @@ __marimo__/
 
 # RLM Navigator (local install)
 .rlm/
+
+# implement-flow runtime state
+.lril/

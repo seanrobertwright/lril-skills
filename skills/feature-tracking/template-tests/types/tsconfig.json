@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "files": [
+    "plan-fixture.ts",
+    "track-types.ts",
+    "instrument-example/plan-before.ts",
+    "instrument-example/plan-after.ts",
+    "instrument-example/search.ts"
+  ]
+}

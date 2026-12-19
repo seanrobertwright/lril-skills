@@ -33,13 +33,13 @@ That's it. An interactive installer walks you through selecting skills and choos
 
 ## Skills at a glance
 
-**42 skills** — 15 authored here, 27 mirrored from other authors.
+**43 skills** — 16 authored here, 27 mirrored from other authors.
 
 | | |
 |---|---|
 | **Testing & QA** | [`agent-browser`](#agent-browser--browser-automation) · [`e2e-test`](#e2e-test--end-to-end-testing) · [`creating-uat`](#creating-uat--user-acceptance-testing) · [`processing-uat`](#processing-uat--turn-uat-results-into-a-fix-plan) · [`test-sweet`](#test-sweet--only-the-tests-each-build-step-needs) · `tdd` · `diagnosing-bugs` |
 | **Planning & design** | [`intent-engine`](#intent-engine--structured-intent-planning) · [`how-its-made`](#how-its-made--how-a-repo-was-built) · `codebase-design` · `domain-modeling` · `grilling` · `prototype` · `to-prd` · `to-issues` |
-| **Workflow** | [`lril`](#lril--second-brain-workflow-commands) · [`ask-sean`](#ask-sean--which-skill-and-whats-next) · [`help-me`](#help-me--a-follow-along-checklist-for-a-task-you-do-not-understand) · [`shipping-report`](#shipping-report--how-much-you-ship) · `implement` · `triage` · `handoff` · `resolving-merge-conflicts` |
+| **Workflow** | [`lril`](#lril--second-brain-workflow-commands) · [`ask-sean`](#ask-sean--which-skill-and-whats-next) · [`help-me`](#help-me--a-follow-along-checklist-for-a-task-you-do-not-understand) · [`shipping-report`](#shipping-report--how-much-you-ship) · [`feature-tracking`](#feature-tracking--which-features-get-used) · `implement` · `triage` · `handoff` · `resolving-merge-conflicts` |
 | **Environment** | [`port-authhority`](#port-authhority--docker-port-conflict-manager) · [`context-diet`](#context-diet--shrink-what-loads-every-session) · `setup-pre-commit` · `git-guardrails-claude-code` |
 | **Training** | [`ppt-to-scorm`](#ppt-to-scorm--powerpoint-to-scorm-course) |
 | **Communication** | [`excalidraw-diagram`](#excalidraw-diagram--visual-diagramming) · `edit-article` · `teach` · `obsidian-vault` · `reladraw` · `logo-design` |
@@ -272,6 +272,26 @@ To answer "did Archon help?", the dashboard compares every channel over the same
 
 **Use it when:** you want an honest weekly count of what you shipped.
 
+### `feature-tracking` — Which features get used
+
+Measures which features of your desktop app (Tauri or Electron) people actually use, in three modes: set up the logger, instrument a feature, and analyse what people exported.
+
+```
+/feature-tracking setup
+/feature-tracking instrument
+/feature-tracking analyse
+```
+
+**setup** copies the event logger, the in-app controls (a tracking on/off checkbox, "Export usage data" and "Reveal usage data") and an empty tracking plan into the app. It lists what it would write first and writes nothing until you agree. Run again later, it offers to upgrade a copy that is out of date. The agent then tells you how to wire the logger and the controls into the app.
+
+**instrument** adds a feature to the TypeScript tracking plan and puts typed `track()` calls into the code that implements it, for a new or an existing feature, and handles renames, merges, splits and retirement. An undeclared event or wrong props fail to compile, and the plan is checked before it is used.
+
+**analyse** reads the usage records people exported and reports, for each feature in the plan, its adoption, retention, frequency and completion against the bar for its tier, and a keep, improve or cut verdict. A verdict resting on borderline evidence is marked "leaning", and a feature with too few people or too little time gets "not enough data". Retired features are listed apart with their last measured numbers.
+
+It reads JSONL run files and zip exports at any depth under `~/.feature-tracking/<app id>/inbox/` (or a folder you name), counts each record once however often it arrives, keeps the trailing 8 ISO weeks (or a window you set), counts each person once by their user label or install, leaves out records from dev builds, and writes a self-contained HTML report to `~/.feature-tracking/<app id>/reports/`. A short summary appears in chat. A malformed tracking plan or a bad argument stops the run with a message saying what to fix.
+
+**Use it when:** you want to know which features of your app people actually use, and which to keep, improve or cut.
+
 ---
 
 ## Mirrored from other authors
@@ -386,7 +406,7 @@ How it works:
 
 - **Node.js** >= 18
 - **Claude Code** (any recent version)
-- Individual skills may have their own dependencies (documented in each skill's instructions). Notably, `how-its-made` needs `git` and **Node 18+**, and uses an authenticated `gh` for pull request evidence when it is available. `help-me` needs **Node 18+**, and an authenticated `gh` when you give it an issue number. `shipping-report` needs **Node 18+** and an authenticated `gh`. `creating-uat` ships its helper for both **Python 3.8+** and **Node 18+**, and needs neither `pip install` nor `npm install`. `logo-design` runs dependency-free **Python 3** scripts; turning SVGs into PNGs needs one renderer on the machine (cairosvg, rsvg-convert, Inkscape, or headless Chrome/Chromium). `reladraw` needs the `reladraw` CLI (`npm install -g reladraw`, or `npx reladraw` without installing).
+- Individual skills may have their own dependencies (documented in each skill's instructions). Notably, `how-its-made` needs `git` and **Node 18+**, and uses an authenticated `gh` for pull request evidence when it is available. `help-me` needs **Node 18+**, and an authenticated `gh` when you give it an issue number. `shipping-report` needs **Node 18+** and an authenticated `gh`. `feature-tracking` needs **Node 22.18+** (or 23.6+), where TypeScript type stripping is on by default. `creating-uat` ships its helper for both **Python 3.8+** and **Node 18+**, and needs neither `pip install` nor `npm install`. `logo-design` runs dependency-free **Python 3** scripts; turning SVGs into PNGs needs one renderer on the machine (cairosvg, rsvg-convert, Inkscape, or headless Chrome/Chromium). `reladraw` needs the `reladraw` CLI (`npm install -g reladraw`, or `npx reladraw` without installing).
 
 ## Contributing
 

@@ -1,0 +1,4 @@
+# Run files are LF-only bytes; never convert line endings.
+*.jsonl -text
+# Recorded export zips are binary.
+*.zip binary

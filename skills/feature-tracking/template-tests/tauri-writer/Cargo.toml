@@ -1,0 +1,17 @@
+# The cargo test for the Tauri writer templates in ../../templates/tauri-rust/. It compiles the
+# template modules that do not need Tauri (all but commands.rs and mod.rs) and tests them against
+# temporary folders. It runs outside `npm test`; see the templates README, "Testing the Rust
+# writer".
+[package]
+name = "feature-tracking-tauri-writer-tests"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# The same versions the templates README tells an app to use.
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.150"
