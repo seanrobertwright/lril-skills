@@ -1,6 +1,6 @@
 ---
 name: feature-tracking
-description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption, retention, frequency and completion, and a keep, improve, cut or not-enough-data verdict that says when it is only leaning, plus a short summary in chat. Use when the user types /feature-tracking analyse, or asks which features get used, whether to keep or cut a feature, or for a feature usage report.
+description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption, retention, frequency and completion, and a keep, improve, cut or not-enough-data verdict that says when it is only leaning, plus a short summary in chat. The setup mode copies the event logger and an empty tracking plan into an Electron app, or upgrades an old copy with the user's consent. Use when the user types /feature-tracking setup or /feature-tracking analyse, asks to add usage tracking to their app, or asks which features get used, whether to keep or cut a feature, or for a feature usage report.
 ---
 
 # Feature Tracking
@@ -10,8 +10,9 @@ one file per app run. People export them and send them to the developer, who dro
 app's inbox folder. This skill reads them against the app's **tracking plan** and reports on each
 feature.
 
-This version has one mode, `analyse`. Run it when the user types `/feature-tracking analyse` or
-asks how their features are being used.
+This version has two modes. Run [`setup`](#setup) when the user types `/feature-tracking setup`
+or asks to add usage tracking to their app. Run `analyse` when the user types
+`/feature-tracking analyse` or asks how their features are being used.
 
 ## analyse
 
@@ -32,7 +33,9 @@ node <this skill's folder>/scripts/analyse.mjs <app id> --plan <plan file>
 Add `--from <folder>` when the user keeps run files somewhere other than the default inbox, such
 as a synced shared-drive folder. The report covers the trailing 8 ISO weeks up to today (UTC);
 `--window <weeks>` (a whole number from 1 to 104) changes the length, and `--until <YYYY-MM-DD>`
-ends the window on another day, such as to re-run an old report. Add `--json` when you need the report model itself: stdout's
+ends the window on another day, such as to re-run an old report. A window shorter than 15 days
+can never give a verdict, since a feature needs 14 days of exposure; the report and the summary
+then say so. Add `--json` when you need the report model itself: stdout's
 first line is then the model as JSON, and the chat summary follows it.
 
 The script:
@@ -41,7 +44,7 @@ The script:
   on the 23 line), because it loads the plan module directly. On an older Node it stops with a
   message naming the version needed
 - checks its arguments first: an empty or unsafe app id, an empty flag value, a `--window` that is
-  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date, a
+  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date in 1970 or later, a
   `--from` folder or `--plan` file that does not exist, or an unknown flag stops the run (exit 2)
   with a message saying what is wrong
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
@@ -69,18 +72,28 @@ The script:
   so one person on two machines counts once
 - leaves out every record with `dev: true`, so the developer's own test clicks never count, and
   every record outside the window
-- reads `ts` as UTC, and groups records into ISO weeks
+- reads `ts` as UTC, and groups records into ISO weeks. A `ts` before 1970-01-01T00:00Z (after
+  its offset) makes the record invalid
 - measures each feature (see [Measures and verdicts](#measures-and-verdicts))
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
-  one row per feature with its tier, eligible people, days of exposure, each measure (counts
-  first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes.
-  Retired features are not in the table: a "Retired" list after it gives each one's last measured
-  numbers. A firm verdict's pill is solid; a leaning one is dashed and reads "Leaning …". The page
-  has no external assets and no JavaScript, so it opens offline. The data notes say what was
-  read, skipped, set aside, de-duplicated and excluded across everything read, whatever its date,
-  and list the event names the plan does not declare, with their counts, among the non-dev
-  records in the window. An old name the plan lists in a `formerly`, and an event of a retired
-  feature, is never listed there
+  a header (app, window, people and installs, distinct records kept and the run files they came
+  from, and that dev builds are excluded), a legend, then one row per feature with its tier,
+  eligible people and days of exposure. Each rate is a small chart on a 0–100% scale: a dot for
+  the value, a translucent bar for its 90% range and a black tick at its bar, coloured green
+  (clearly meets), amber (borderline) or red (clearly misses), with an accessible label and its
+  counts under it, counts first when fewer than 20 people are eligible ("7 of 9 · 78%").
+  Frequency is the median uses per active week, coloured by state, with its bar. A cell reads
+  "not judged" when the measure has no bar (frequency for the occasional tier, or completion
+  without a start and finish) and "no adopters" when nobody used the feature. Completion counts
+  finishes capped at starts and says when more were recorded. The verdict pill comes with its
+  reasons: a firm verdict's pill is solid; a leaning one is dashed, reads "Leaning …" and names
+  the borderline measures it rests on. Retired features are not in the table: a "Retired" list
+  after it gives each one's last measured numbers, with no verdict. Data notes come last. The
+  page has no external assets and no JavaScript, so it opens offline. The data notes say what
+  was read, skipped, set aside, de-duplicated and excluded across everything read, whatever its
+  date, and list the event names the plan does not declare, with their counts, among the non-dev
+  records in the window (an old name the plan lists in a `formerly`, and an event of a retired
+  feature, is never listed there), and say why counts come first for small groups
 - reads the hand-kept notes file `~/.feature-tracking/<app id>/notes.md`, when there is one (see
   [Qualitative notes](#qualitative-notes)), and shows each feature's notes under its verdict
   reasons. Notes never change a measure or a verdict
@@ -135,7 +148,7 @@ Verdicts, applied in order:
    back." (retention), "People who find it keep using it, so it may be hard to find."
    (adoption), "Few people use it, and those who do rarely return." (both), "People start it but
    don't finish." (completion) and "Used less often than a <tier> feature should be."
-   (frequency). Leaning when every missed measure is borderline.
+   (frequency, with "an" before "occasional"). Leaning when every missed measure is borderline.
 
 The `--json` model carries, per feature, `tier`, `use`, `eligible`, `exposureDays`, a `measures`
 object (each with its counts, `rate` or `value`, `interval`, `bar`, `state` and `met`) and a
@@ -266,6 +279,81 @@ and someone's former id, when an event name is both live and a former name, when
 claim the same former id or name (including a full former event name under another feature's
 former id, such as `focus.done` when `calm` lists `focus`), or when a `formerly` entry is not a
 valid id or name.
+
+## setup
+
+Copy the logger into an Electron app, with an empty tracking plan beside it, or upgrade a copy
+that is out of date. Setup never writes until the user agrees.
+
+### 1. Find the app folder
+
+The **app folder** is the folder holding the app's `package.json`, usually the repo root. Use
+the one the user names, or the current project when they name none.
+
+The **tracking folder** is where the logger and the plan live: `src/feature-tracking/` inside
+the app folder by default. When the user wants it elsewhere, or an existing copy lives
+elsewhere, pass `--into <folder>`, relative to the app folder. Pass the same `--into` on every
+later run, or setup will look in the default folder and offer a fresh copy there.
+
+### 2. Run the script without consent
+
+```bash
+node <this skill's folder>/scripts/setup.mjs <app folder> [--into <folder>]
+```
+
+This run only reports. The script:
+
+- checks its arguments first: a missing app folder or one that does not exist, an `--into` that
+  is empty, absolute or outside the app folder (including through a link), a tracking folder that is a file, or an unknown
+  flag stops the run (exit 2) with a message saying what is wrong
+- detects the app's kind. An app is Electron when its `package.json` lists `electron` in
+  `dependencies` or `devDependencies`. Any other project, or a folder with no `package.json`,
+  is refused (exit 2) with a message saying so, and nothing is written. Tauri is not supported
+  yet
+- compares each template file in `templates/core/` and `templates/electron/` with the app's
+  copy at the same path in the tracking folder, by its
+  [template version header](templates/README.md#template-version-header), and lists each as:
+  - `new`: no copy yet; setup will copy it
+  - `current`: the copy has the template's version; left alone
+  - `stale`: the copy has an older version. The line shows both versions and how many lines the
+    upgrade adds and removes. An upgrade replaces the whole file, so any edits made to the copy
+    are lost
+  - `newer`: the copy has a newer version than the skill's; left alone
+  - `unrecognised`: the copy has no header for that file, is not a file, or its path inside the
+    tracking folder passes through a symbolic link or junction; left alone, and nothing is
+    written through the link
+- lists `plan.ts`, the tracking plan, as `new` (setup will create it with no features), `exists`
+  (left alone, whatever it holds) or `unrecognised` (a link or not a file; left alone)
+- prints the list and ends with "Nothing written", or says the copy is up to date
+
+Add `--json` when you need the report model: stdout's first line is then the model as JSON
+(`runtime`, `app`, `folder`, `files` with each `path`, `state`, `from`, `to` and, for a stale
+file, `added` and `removed`, then `plan`, `pending`, `wrote` and `written`), and the summary
+follows it.
+
+### 3. Ask, then run with consent
+
+Show the user the list. When anything is `stale`, say which files an upgrade replaces and that
+their own edits to those files are lost; offer to show the full change with a diff of their
+copy against the template file under `templates/` before they decide. Ask whether to go ahead.
+Only when the user agrees, run the same command with `--yes`:
+
+```bash
+node <this skill's folder>/scripts/setup.mjs <app folder> [--into <folder>] --yes
+```
+
+With `--yes` the script copies the `new` files, replaces the `stale` ones and creates `plan.ts`
+when the folder has none. It never touches a `current`, `newer` or `unrecognised` file, an
+existing `plan.ts`, or any other file in the tracking folder. It ends with the files it wrote.
+If the user declines, write nothing and say so.
+
+### 4. Wire it in
+
+Setup copies files only. Tell the user what is left, following
+[templates/README.md](templates/README.md): call `setupTrackingMain` in the main process,
+`exposeTracking` in the preload script and `startRendererTracking` in the renderer, and set
+`allowImportingTsExtensions` or `rewriteRelativeImportExtensions` in the app's `tsconfig.json`.
+The new plan has no features, so `analyse` refuses it until a feature is added.
 
 ## Logger templates
 
