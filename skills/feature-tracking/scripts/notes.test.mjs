@@ -39,17 +39,26 @@ function records() {
   return recs;
 }
 
-/** Run analyse with `--json`; `notes` is the notes.md text, or undefined for no file. */
-function analyse(notes) {
+const PLAN_WITHOUT_APP = `export const plan = {
+  export: { description: 'Export', added: '0.1.0', events: { started: {} } },
+} as const;\n`;
+
+/**
+ * Run analyse with `--json`; `notes` is the notes.md text, or undefined for no file. Returns the
+ * model, the HTML and how long the run took.
+ */
+function analyse(notes, planSource = PLAN) {
   return withTempDir((home) => {
     writeRunFile(inboxFor(home, APP), 'events.jsonl', records());
     if (notes !== undefined) fs.writeFileSync(path.join(home, APP, 'notes.md'), notes);
     const plan = path.join(home, 'plan.ts');
-    fs.writeFileSync(plan, PLAN);
+    fs.writeFileSync(plan, planSource);
+    const started = performance.now();
     const result = runAnalyse([APP, '--plan', plan, '--json', ...WINDOW], { home });
+    const ms = performance.now() - started;
     assert.equal(result.status, 0, result.stderr);
     const { model } = splitJsonOutput(result.stdout);
-    return { model, html: fs.readFileSync(model.htmlPath, 'utf8') };
+    return { model, ms, html: fs.readFileSync(model.htmlPath, 'utf8') };
   });
 }
 
@@ -71,6 +80,7 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
 - 2026-11-12, Sam: starts slowly
 `);
     assert.deepEqual(feature(model, 'export').notes, {
+      inWindow: 2,
       shown: [
         { date: '2026-11-25', text: 'exported twice by mistake' },
         { date: '2026-11-20', text: 'Priya: never found the export button' },
@@ -79,14 +89,16 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
       later: 0,
     });
     assert.deepEqual(feature(model, 'app').notes.shown, [{ date: '2026-11-12', text: 'Sam: starts slowly' }]);
-    assert.deepEqual(feature(model, 'calm').notes, { shown: [], earlier: 0, later: 0 });
-    assert.deepEqual(model.notes.unmatched, []);
-    assert.deepEqual(model.notes.setAside, []);
+    assert.deepEqual(feature(model, 'calm').notes, { inWindow: 0, shown: [], earlier: 0, later: 0 });
+    assert.deepEqual(model.notes.app, { inWindow: 0, shown: [], earlier: 0, later: 0 });
+    assert.deepEqual(model.notes.unmatched, { count: 0, examples: [] });
+    assert.deepEqual(model.notes.setAside, { count: 0, examples: [] });
+    assert.doesNotMatch(html, /aria-label="App notes"/);
 
     const exportRow = html.slice(html.indexOf('<span class="id">export</span>'));
     const row = exportRow.slice(0, exportRow.indexOf('</tr>'));
     assert.match(row, /<details class="notes"><summary>Notes \(2\)<\/summary>/);
-    assert.match(row, /<li><span class="note-date">2026-11-20<\/span> Priya: never found the export button<\/li>/);
+    assert.match(row, /<li><span class="note-date">2026-11-25<\/span> exported twice by mistake<\/li>\n<li><span class="note-date">2026-11-20<\/span> Priya: never found the export button<\/li>/);
   });
 
   it('shows only bullets dated inside the window and counts older ones', () => {
@@ -114,7 +126,7 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('matches a heading for a renamed feature through formerly', () => {
     const { model } = analyse('## focus\n- 2026-11-20, liked the quiet\n\n## calm\n- 2026-11-21, more\n');
     assert.deepEqual(feature(model, 'calm').notes.shown.map((n) => n.text), ['more', 'liked the quiet']);
-    assert.deepEqual(model.notes.unmatched, []);
+    assert.deepEqual(model.notes.unmatched, { count: 0, examples: [] });
   });
 
   it('attaches notes to a retired feature', () => {
@@ -125,7 +137,7 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
 
   it('lists a heading that matches no feature in the data notes', () => {
     const { model, html } = analyse('## exprot\n- 2026-11-20, typo heading\n- 2026-11-21, again\n');
-    assert.deepEqual(model.notes.unmatched, [{ heading: 'exprot', bullets: 2 }]);
+    assert.deepEqual(model.notes.unmatched, { count: 1, examples: [{ heading: 'exprot', bullets: 2 }] });
     const dataNotes = html.slice(html.indexOf('id="data-notes"'));
     assert.match(dataNotes, /Notes headings that match no feature[^<]*\n<ul>\n<li><span class="id">exprot<\/span>: 2 bullets<\/li>/);
     assert.doesNotMatch(html, /typo heading/);
@@ -138,25 +150,28 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
 - Priya said hello
 - 2026-11-20, fine
 `);
-    assert.deepEqual(model.notes.setAside, [
-      { line: 1, heading: null, text: '- 2026-11-20, before any heading', reason: 'not under a ## feature heading' },
-      { line: 3, heading: 'export', text: '- 2026-13-01, month thirteen', reason: 'does not start with a YYYY-MM-DD date' },
-      { line: 4, heading: 'export', text: '- Priya said hello', reason: 'does not start with a YYYY-MM-DD date' },
-    ]);
+    assert.deepEqual(model.notes.setAside, {
+      count: 3,
+      examples: [
+        { line: 1, heading: null, text: '- 2026-11-20, before any heading', reason: 'not under a ## feature heading' },
+        { line: 3, heading: 'export', text: '- 2026-13-01, month thirteen', reason: 'does not start with a YYYY-MM-DD date' },
+        { line: 4, heading: 'export', text: '- Priya said hello', reason: 'does not start with a YYYY-MM-DD date' },
+      ],
+    });
     assert.equal(feature(model, 'export').notes.shown.length, 1);
     const dataNotes = html.slice(html.indexOf('id="data-notes"'));
-    assert.match(dataNotes, /Note bullets set aside: 3/);
+    assert.match(dataNotes, /Notes lines set aside: 3/);
     assert.match(dataNotes, /line 3 \(export\): does not start with a YYYY-MM-DD date: <span class="id">- 2026-13-01, month thirteen<\/span>/);
   });
 
   it('handles a missing notes.md silently', () => {
     const { model, html } = analyse(undefined);
     assert.equal(model.notes.found, false);
-    assert.deepEqual(model.notes.unmatched, []);
-    assert.deepEqual(model.notes.setAside, []);
-    assert.deepEqual(feature(model, 'export').notes, { shown: [], earlier: 0, later: 0 });
+    assert.deepEqual(model.notes.unmatched, { count: 0, examples: [] });
+    assert.deepEqual(model.notes.setAside, { count: 0, examples: [] });
+    assert.deepEqual(feature(model, 'export').notes, { inWindow: 0, shown: [], earlier: 0, later: 0 });
     assert.doesNotMatch(html, /class="notes"/);
-    assert.doesNotMatch(html, /Notes headings|Note bullets/);
+    assert.doesNotMatch(html, /Notes headings|Notes lines/);
   });
 
   it('never changes a verdict', () => {
@@ -195,6 +210,83 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
       { date: '2026-11-21', text: 'star bullet' },
       { date: '2026-11-20', text: 'first line and its second line' },
     ]);
+  });
+
+  it('shows ## app notes in an app-level block when the plan declares no app feature', () => {
+    const { model, html } = analyse(
+      '## app\n- 2026-11-20, <b>slow</b> to start\n- 2026-01-01, old\n## export\n- 2026-11-21, fine\n',
+      PLAN_WITHOUT_APP,
+    );
+    assert.deepEqual(model.notes.app, {
+      inWindow: 1,
+      shown: [{ date: '2026-11-20', text: '<b>slow</b> to start' }],
+      earlier: 1,
+      later: 0,
+    });
+    assert.deepEqual(model.notes.unmatched, { count: 0, examples: [] });
+    const block = html.slice(html.indexOf('aria-label="App notes"'), html.indexOf('<h2>Features</h2>'));
+    assert.match(block, /<summary>Notes \(1, 1 earlier\)<\/summary>/);
+    assert.match(block, /&lt;b&gt;slow&lt;\/b&gt; to start/);
+    assert.ok(html.indexOf('aria-label="App notes"') < html.indexOf('<table>'));
+    assert.doesNotMatch(html.slice(html.indexOf('id="data-notes"')), /Notes headings/);
+  });
+
+  it('lists at most 50 notes per feature and cuts long note text', () => {
+    const bullets = [];
+    for (let i = 0; i < 60; i += 1) bullets.push(`- 2026-11-${String(10 + (i % 20)).padStart(2, '0')}, note ${i}`);
+    bullets.push(`- 2026-11-30, ${'x'.repeat(5000)}`);
+    const { model, html } = analyse(`## export\n${bullets.join('\n')}\n`);
+    const notes = feature(model, 'export').notes;
+    assert.equal(notes.inWindow, 61);
+    assert.equal(notes.shown.length, 50);
+    assert.equal(notes.shown[0].text.length, 1000);
+    assert.ok(notes.shown[0].text.endsWith('…'));
+    assert.match(html, /<summary>Notes \(61\)<\/summary>/);
+    assert.match(html, /<li>and 11 more<\/li>/);
+  });
+
+  it('counts many distinct unmatched headings quickly and lists 50', () => {
+    const lines = [];
+    for (let i = 0; i < 100_000; i += 1) lines.push(`## typo-${i}`, `- 2026-11-20, x`);
+    const { model, html, ms } = analyse(`${lines.join('\n')}\n`);
+    assert.equal(model.notes.unmatched.count, 100_000);
+    assert.equal(model.notes.unmatched.examples.length, 50);
+    assert.deepEqual(model.notes.unmatched.examples[0], { heading: 'typo-0', bullets: 1 });
+    assert.match(html, /<li>and 99950 more<\/li>/);
+    assert.ok(ms < 15_000, `took ${ms} ms`);
+  });
+
+  it('reports a heading with no space, an orphan indented bullet and caps set-aside lines', () => {
+    const many = Array.from({ length: 60 }, () => '- undated').join('\n');
+    const { model, html } = analyse(`## export
+- 2026-11-20, kept
+##calm
+- 2026-11-21, after a broken heading
+
+  - 2026-11-22, orphan
++ 2026-11-23, plus bullet
+## export
++ 2026-11-24, plus bullet
+- ${'y'.repeat(3000)}
+${many}
+`);
+    assert.deepEqual(feature(model, 'export').notes.shown.map((n) => n.text), ['plus bullet', 'kept']);
+    assert.deepEqual(feature(model, 'calm').notes.inWindow, 0);
+    const [heading, orphanBullet, orphan, plus, long] = model.notes.setAside.examples;
+    assert.deepEqual(heading, {
+      line: 3,
+      heading: null,
+      text: '##calm',
+      reason: 'a heading needs a space after its #s; the bullets after it are set aside too',
+    });
+    assert.deepEqual(orphanBullet, { line: 4, heading: null, text: '- 2026-11-21, after a broken heading', reason: 'not under a ## feature heading' });
+    assert.deepEqual(orphan, { line: 6, heading: null, text: '- 2026-11-22, orphan', reason: 'an indented bullet with no dated bullet above it' });
+    assert.equal(plus.line, 7);
+    assert.equal(long.text.length, 1000);
+    assert.equal(model.notes.setAside.count, 65);
+    assert.equal(model.notes.setAside.examples.length, 50);
+    assert.match(html, /Notes lines set aside: 65\n<ul>/);
+    assert.match(html, /<li>and 15 more<\/li>/);
   });
 
   it('reports a notes path it cannot read without failing the run', () => {

@@ -1,19 +1,23 @@
 /**
  * Qualitative notes: the hand-kept `notes.md` beside an app's inbox, matched to plan features.
  *
- * The file has one `## <feature id>` heading per feature (`## app` for the app pseudo-feature) and
- * bullets (`- ` or `* `) that start with a `YYYY-MM-DD` date, such as
- * `- 2026-12-10, Priya: never found the export button`. An indented line that is not a bullet
- * continues the bullet above it. A `#` heading ends the current section; deeper headings and
- * other lines are ignored.
+ * The file has one `## <feature id>` heading per feature (`## app` for notes about the app as a
+ * whole) and bullets (`- `, `* ` or `+ `) that start with a `YYYY-MM-DD` date, such as
+ * `- 2026-12-10, Priya: never found the export button`. An indented line under a bullet
+ * continues it. A `#` heading ends the current section; deeper headings and other lines are
+ * ignored.
  *
- * - A heading resolves through the plan's `formerly` feature aliases. Bullets under a heading
- *   that names no plan feature (retired ones included) are not shown; the heading is listed in
- *   `unmatched` with its bullet count.
- * - A bullet with no valid date, or outside any `##` section, is set aside and listed, never
- *   dropped silently.
+ * - A heading resolves through the plan's `formerly` feature aliases. `## app` is always
+ *   allowed: its notes go to the plan's `app` feature when it declares one, and to the app-level
+ *   notes otherwise. Bullets under any other heading that names no plan feature (retired ones
+ *   included) are not shown; the heading is listed in `unmatched` with its bullet count.
+ * - These lines are set aside and listed with their line numbers: a bullet with no valid date,
+ *   a bullet outside any `##` section, a `#` line with no space after its `#`s (which also ends
+ *   the current section, so the bullets after it are set aside too), and an indented bullet with
+ *   no dated bullet above it.
  * - Only bullets dated inside the report window are shown; the rest are counted as earlier or
- *   later.
+ *   later. At most MAX_LISTED notes are listed per feature, and each note's text and each
+ *   set-aside line is cut to MAX_TEXT characters.
  *
  * Notes are display only: nothing here reads or changes a measure or a verdict.
  */
@@ -22,12 +26,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isoDay, parseDay } from './dates.mjs';
+import { MAX_LISTED } from './records.mjs';
 
 /** The largest notes file read, in bytes. A hand-kept file is far smaller. */
 export const MAX_NOTES_BYTES = 8 * 1024 * 1024;
 
-const HEADING_RE = /^(#{1,6})(?:\s+(.*?))?\s*#*\s*$/;
-const BULLET_RE = /^[-*]\s+(.*)$/;
+/** The longest note text, or set-aside line, kept, in characters; longer ones end in "…". */
+export const MAX_TEXT = 1000;
+
+/** The id of the app pseudo-feature, whose heading is always allowed. */
+export const APP_ID = 'app';
+
+const HEADING_RE = /^(#{1,6})(?:\s+(.*?))?\s*$/;
+const BULLET_RE = /^[-*+]\s+(.*)$/;
+const INDENTED_BULLET_RE = /^\s+[-*+]\s/;
 const DATED_RE = /^(\d{4}-\d{2}-\d{2})(?=$|[\s,:;])[\s,:;]*(.*)$/;
 
 /** The notes file for `app` under the data home `home`. */
@@ -35,46 +47,74 @@ export function notesPath(home, app) {
   return path.join(home, app, 'notes.md');
 }
 
-/**
- * Read the notes file at `file`. Returns `{ found, error, text }`: a missing file gives
- * `found: false` and no error; a file that cannot be read, or is too large, gives an error message.
- */
-export function readNotes(file) {
-  let size;
-  try {
-    size = fs.statSync(file).size;
-  } catch (err) {
-    if (err.code === 'ENOENT') return { found: false, error: null, text: '' };
-    return { found: true, error: `notes.md could not be read: ${err.code ?? err.message}`, text: '' };
-  }
-  if (size > MAX_NOTES_BYTES) {
-    return { found: true, error: `notes.md could not be read: larger than ${MAX_NOTES_BYTES} bytes`, text: '' };
-  }
-  try {
-    return { found: true, error: null, text: fs.readFileSync(file, 'utf8') };
-  } catch (err) {
-    return { found: true, error: `notes.md could not be read: ${err.code ?? err.message}`, text: '' };
-  }
+function unreadable(reason) {
+  return { found: true, error: `notes.md could not be read: ${reason}`, text: '' };
 }
 
 /**
- * Split notes text into sections and set-aside bullets. Returns
- * `{ sections: [{ heading, bullets: [{ dayMs, text }] }], setAside: [{ line, heading, text, reason }] }`,
- * both in file order; `line` is 1-based and `heading` is null outside any section.
+ * Read the notes file at `file` through one file descriptor, reading at most one byte more than
+ * MAX_NOTES_BYTES. Returns `{ found, error, text }`: a missing file gives `found: false` and no
+ * error; anything that is not a regular file, cannot be read, or is too large gives an error.
+ */
+export function readNotes(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (err.code === 'ENOENT') return { found: false, error: null, text: '' };
+    return unreadable(err.code ?? err.message);
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) return unreadable('not a regular file');
+    const buf = Buffer.alloc(MAX_NOTES_BYTES + 1);
+    let length = 0;
+    while (length < buf.length) {
+      const n = fs.readSync(fd, buf, length, buf.length - length, null);
+      if (n === 0) break;
+      length += n;
+    }
+    if (length > MAX_NOTES_BYTES) return unreadable(`larger than ${MAX_NOTES_BYTES} bytes`);
+    return { found: true, error: null, text: buf.toString('utf8', 0, length) };
+  } catch (err) {
+    return unreadable(err.code ?? err.message);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** `text` cut to MAX_TEXT characters, ending in "…" when cut. */
+function clip(text) {
+  return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text;
+}
+
+/**
+ * Split notes text into sections and set-aside lines. Returns
+ * `{ sections: [{ heading, bullets: [{ dayMs, text }] }], setAside: { count, examples } }`, both in
+ * file order, where `examples` holds at most MAX_LISTED `{ line, heading, text, reason }`; `line`
+ * is 1-based and `heading` is null outside any section.
  */
 export function parseNotes(text) {
   const sections = [];
-  const setAside = [];
+  const setAside = { count: 0, examples: [] };
   let section = null;
   let last = null;
+  const aside = (i, line, reason) => {
+    setAside.count += 1;
+    if (setAside.examples.length < MAX_LISTED) {
+      setAside.examples.push({ line: i + 1, heading: section?.heading ?? null, text: clip(line.trim()), reason });
+    }
+  };
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   lines.forEach((raw, i) => {
     const line = raw.trimEnd();
-    const heading = HEADING_RE.exec(line);
-    if (heading) {
+    if (line.startsWith('#')) {
       last = null;
-      if (heading[1].length === 2) {
-        section = { heading: (heading[2] ?? '').trim(), bullets: [] };
+      const heading = HEADING_RE.exec(line);
+      if (heading === null) {
+        section = null;
+        aside(i, line, 'a heading needs a space after its #s; the bullets after it are set aside too');
+      } else if (heading[1].length === 2) {
+        section = { heading: (heading[2] ?? '').replace(/\s+#+$/, '').trim(), bullets: [] };
         sections.push(section);
       } else if (heading[1].length === 1) section = null;
       return;
@@ -83,63 +123,83 @@ export function parseNotes(text) {
     if (bullet) {
       last = null;
       if (section === null) {
-        setAside.push({ line: i + 1, heading: null, text: line, reason: 'not under a ## feature heading' });
+        aside(i, line, 'not under a ## feature heading');
         return;
       }
       const dated = DATED_RE.exec(bullet[1].trim());
       const dayMs = dated ? parseDay(dated[1]) : null;
       if (dayMs === null) {
-        setAside.push({ line: i + 1, heading: section.heading, text: line, reason: 'does not start with a YYYY-MM-DD date' });
+        aside(i, line, 'does not start with a YYYY-MM-DD date');
         return;
       }
-      last = { dayMs, text: dated[2] };
+      last = { dayMs, text: clip(dated[2]) };
       section.bullets.push(last);
       return;
     }
-    if (last !== null && /^\s+\S/.test(line)) last.text = `${last.text} ${line.trim()}`.trim();
-    else if (line.trim() === '') last = null;
+    if (/^\s+\S/.test(line)) {
+      if (last !== null) {
+        if (last.text.length < MAX_TEXT) last.text = clip(`${last.text} ${line.trim()}`.trim());
+      } else if (INDENTED_BULLET_RE.test(line)) aside(i, line, 'an indented bullet with no dated bullet above it');
+    } else if (line === '') last = null;
   });
   return { sections, setAside };
 }
 
+function bucket() {
+  return { dated: [], earlier: 0, later: 0 };
+}
+
+function addBullets(entry, bullets, fromMs, toMs) {
+  for (const b of bullets) {
+    if (b.dayMs < fromMs) entry.earlier += 1;
+    else if (b.dayMs >= toMs) entry.later += 1;
+    else entry.dated.push(b);
+  }
+}
+
+/** A bucket as notes: `{ inWindow, shown, earlier, later }`, `shown` newest first and capped. */
+function finish({ dated, earlier, later }) {
+  const shown = dated
+    .map((b, order) => ({ b, order }))
+    .sort((x, y) => y.b.dayMs - x.b.dayMs || x.order - y.order)
+    .slice(0, MAX_LISTED)
+    .map(({ b }) => ({ date: isoDay(b.dayMs), text: b.text }));
+  return { inWindow: dated.length, shown, earlier, later };
+}
+
 /**
  * Match parsed notes to the plan's features for the window `[fromMs, toMs)`. Returns
- * `{ byFeature: Map<id, { shown: [{ date, text }], earlier, later }>, unmatched: [{ heading, bullets }] }`.
- * `shown` is newest first, file order within a day; `unmatched` is in file order, one entry per
- * heading as written.
+ * `{ byFeature: Map<id, notes>, app: notes, unmatched: { count, examples: [{ heading, bullets }] } }`
+ * where notes is `{ inWindow, shown: [{ date, text }], earlier, later }`: `inWindow` counts every
+ * note dated in the window and `shown` lists at most MAX_LISTED of them, newest first and in file
+ * order within a day. `app` holds the `## app` notes when the plan declares no `app` feature, and
+ * no notes otherwise. `unmatched` counts distinct headings and lists at most MAX_LISTED in file
+ * order, each with its bullets summed over every section that uses it.
  */
 export function matchNotes(parsed, plan, { fromMs, toMs }) {
   const ids = new Set(plan.features.map((f) => f.id));
   const collected = new Map();
-  const unmatched = [];
+  const appBucket = bucket();
+  const unmatchedCounts = new Map();
   for (const { heading, bullets } of parsed.sections) {
     const id = plan.resolveFeature(heading);
-    if (!ids.has(id)) {
-      const known = unmatched.find((u) => u.heading === heading);
-      if (known) known.bullets += bullets.length;
-      else unmatched.push({ heading, bullets: bullets.length });
-      continue;
-    }
-    if (!collected.has(id)) collected.set(id, { dated: [], earlier: 0, later: 0 });
-    const entry = collected.get(id);
-    for (const b of bullets) {
-      if (b.dayMs < fromMs) entry.earlier += 1;
-      else if (b.dayMs >= toMs) entry.later += 1;
-      else entry.dated.push(b);
-    }
+    if (ids.has(id)) {
+      if (!collected.has(id)) collected.set(id, bucket());
+      addBullets(collected.get(id), bullets, fromMs, toMs);
+    } else if (heading === APP_ID) addBullets(appBucket, bullets, fromMs, toMs);
+    else unmatchedCounts.set(heading, (unmatchedCounts.get(heading) ?? 0) + bullets.length);
   }
   const byFeature = new Map();
-  for (const [id, { dated, earlier, later }] of collected) {
-    const shown = dated
-      .map((b, order) => ({ b, order }))
-      .sort((x, y) => y.b.dayMs - x.b.dayMs || x.order - y.order)
-      .map(({ b }) => ({ date: isoDay(b.dayMs), text: b.text }));
-    byFeature.set(id, { shown, earlier, later });
+  for (const [id, entry] of collected) byFeature.set(id, finish(entry));
+  const examples = [];
+  for (const [heading, n] of unmatchedCounts) {
+    if (examples.length === MAX_LISTED) break;
+    examples.push({ heading: clip(heading), bullets: n });
   }
-  return { byFeature, unmatched };
+  return { byFeature, app: finish(appBucket), unmatched: { count: unmatchedCounts.size, examples } };
 }
 
 /** The notes for a feature with none. */
 export function noNotes() {
-  return { shown: [], earlier: 0, later: 0 };
+  return { inWindow: 0, shown: [], earlier: 0, later: 0 };
 }

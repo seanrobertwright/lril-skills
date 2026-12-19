@@ -145,9 +145,10 @@ and `measures`, and no `verdict`.
 
 ## Qualitative notes
 
-Keep what people say in `~/.feature-tracking/<app id>/notes.md`, beside the inbox: one
-`## <feature id>` heading per feature (`## app` for app-wide notes, when the plan declares `app`)
-and bullets that start with a date.
+Keep what people say in `~/.feature-tracking/<app id>/notes.md`, beside the inbox (it is read
+from there even when `--from` names another inbox): one `## <feature id>` heading per feature,
+`## app` for notes about the app as a whole, and bullets (`-`, `*` or `+`) that start with a
+date.
 
 ```markdown
 ## export
@@ -156,14 +157,19 @@ and bullets that start with a date.
   (a line indented under a bullet continues it)
 ```
 
-- A heading may use a feature's old id from its `formerly`. A heading that names no plan feature,
-  retired ones included, is listed in the data notes and its bullets are not shown.
+- A heading may use a feature's old id from its `formerly`. `## app` is always allowed: its notes
+  go under the plan's `app` feature when the plan declares one, and in an app-level "Notes" block
+  above the features table otherwise. Any other heading that names no plan feature, retired ones
+  included, is listed in the data notes and its bullets are not shown.
 - Each feature gets a "Notes" line under its verdict reasons with the count of notes dated in the
-  report window, which expands to them, newest first. Notes dated before the window are counted
-  as "earlier", and those after `--until` as "later"; neither kind is listed.
-- A bullet that does not start with a real `YYYY-MM-DD` date, or sits outside any `##` heading,
-  is listed in the data notes with its line number. A notes file that cannot be read is named
-  there too; a missing one is not an error.
+  report window, which expands to them, newest first (at most 50, then "and N more"). Notes
+  dated before the window are counted as "earlier", and those after `--until` as "later";
+  neither kind is listed. A note longer than 1000 characters is cut short.
+- These lines are listed in the data notes with their line numbers: a bullet that does not start
+  with a real `YYYY-MM-DD` date, a bullet outside any `##` heading, a heading with no space after
+  its `#`s (the bullets after it are listed too, so none lands under the wrong feature), and an
+  indented bullet with no dated bullet above it. A notes file that cannot be read, is not a
+  regular file or is larger than 8 MiB is named there too; a missing one is not an error.
 - Note text is escaped like every other value, and notes never change a measure or a verdict.
 
 ## Record format (v1)

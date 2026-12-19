@@ -4,11 +4,13 @@
  * counts first, and a verdict pill (solid when firm, dashed and "Leaning ..." when leaning) with
  * its reasons. Retired features follow the table in a "Retired" list with their last measured
  * numbers and no verdict. A feature with qualitative notes gets a "Notes" line after its reasons,
- * a `<details>` that expands to the notes dated in the window.
+ * a `<details>` that expands to the notes dated in the window; `## app` notes, when the plan
+ * declares no `app` feature, get the same block above the features table.
  *
  * Feature ids, event names, descriptions, notes and inbox file names come from the plan, the records and
  * the inbox, so every value passes through esc(), every link through safeHref(), and the page
- * carries a CSP that allows only its own hashed stylesheet.
+ * carries a CSP that allows only its own hashed stylesheet. Note text and headings come from the
+ * hand-kept `notes.md` and are escaped the same way.
  */
 
 import crypto from 'node:crypto';
@@ -198,38 +200,45 @@ function cappedList(items, total) {
 
 /**
  * A feature's qualitative notes: a "Notes (n, k earlier, j later)" line that expands to the notes
- * dated in the window, a plain line when none are in it, or nothing when the feature has none.
+ * dated in the window (at most MAX_LISTED, then "and N more"), a plain line when none are in it,
+ * or nothing when the feature has none.
  */
-function notesBlock({ shown, earlier, later }) {
-  if (shown.length + earlier + later === 0) return '';
-  const counts = [String(shown.length)];
+function notesBlock({ inWindow, shown, earlier, later }) {
+  if (inWindow + earlier + later === 0) return '';
+  const counts = [String(inWindow)];
   if (earlier > 0) counts.push(`${earlier} earlier`);
   if (later > 0) counts.push(`${later} later`);
   const label = `Notes (${counts.join(', ')})`;
-  if (shown.length === 0) return `<p class="notes">${esc(label)}</p>`;
-  const items = shown.map((n) => `<li><span class="note-date">${esc(n.date)}</span> ${esc(n.text)}</li>`).join('');
-  return `<details class="notes"><summary>${esc(label)}</summary><ul>${items}</ul></details>`;
+  if (inWindow === 0) return `<p class="notes">${esc(label)}</p>`;
+  const items = shown.map((n) => `<span class="note-date">${esc(n.date)}</span> ${esc(n.text)}`);
+  return `<details class="notes"><summary>${esc(label)}</summary>${cappedList(items, inWindow)}</details>`;
 }
 
-/** The data-notes items about notes.md: a read error, unmatched headings and set-aside bullets. */
+/** The app-level `## app` notes, for a plan with no `app` feature, or nothing when there are none. */
+function appNotesBlock(app) {
+  const block = notesBlock(app);
+  return block === '' ? '' : `<section class="app-notes" aria-label="App notes"><h2>App</h2>\n${block}\n</section>\n`;
+}
+
+/** The data-notes items about notes.md: a read error, unmatched headings and set-aside lines. */
 function notesDataItems({ error, unmatched, setAside }) {
   const items = [];
   if (error !== null) items.push(`<li>${esc(error)}</li>`);
-  if (unmatched.length > 0) {
+  if (unmatched.count > 0) {
     items.push(
-      `<li>Notes headings that match no feature, so their bullets are not shown: ${esc(unmatched.length)}\n${cappedList(
-        unmatched.slice(0, MAX_LISTED).map((u) => `<span class="id">${esc(u.heading)}</span>: ${esc(count(u.bullets, 'bullet'))}`),
-        unmatched.length,
+      `<li>Notes headings that match no feature, so their bullets are not shown: ${esc(unmatched.count)}\n${cappedList(
+        unmatched.examples.map((u) => `<span class="id">${esc(u.heading)}</span>: ${esc(count(u.bullets, 'bullet'))}`),
+        unmatched.count,
       )}</li>`,
     );
   }
-  if (setAside.length > 0) {
+  if (setAside.count > 0) {
     items.push(
-      `<li>Note bullets set aside: ${esc(setAside.length)}\n${cappedList(
-        setAside
-          .slice(0, MAX_LISTED)
-          .map((b) => `line ${esc(b.line)}${b.heading === null ? '' : ` (${esc(b.heading)})`}: ${esc(b.reason)}: <span class="id">${esc(b.text)}</span>`),
-        setAside.length,
+      `<li>Notes lines set aside: ${esc(setAside.count)}\n${cappedList(
+        setAside.examples.map(
+          (b) => `line ${esc(b.line)}${b.heading === null ? '' : ` (${esc(b.heading)})`}: ${esc(b.reason)}: <span class="id">${esc(b.text)}</span>`,
+        ),
+        setAside.count,
       )}</li>`,
     );
   }
@@ -305,7 +314,7 @@ export function renderHtml(model) {
 <p class="meta">${esc(count(people.active, 'person', 'people'))} active on ${esc(count(people.installs, 'install'))}. ${esc(count(inputs.records, 'record'))} read from ${esc(count(inputs.files, 'file'))}. Dev builds are excluded. <a href="${esc(notesHref)}">Data notes</a></p>
 </header>
 <main>
-<h2>Features</h2>
+${appNotesBlock(model.notes.app)}<h2>Features</h2>
 <p class="meta">A person is eligible for a feature from their first record on a version at or above the one that added it, and is counted by their user label when the app sets one, and by install otherwise. Adoption is eligible people who used the feature. Retention is adopters who used it again in a later week. Frequency is the median uses per active week among adopters. Completion is finishes out of starts. Each rate shows its 90% range; a measure is borderline when that range straddles its bar, or for frequency when it is within 25% of its bar. A verdict resting on a borderline measure is leaning.</p>
 <table>
 <thead><tr><th scope="col">Feature</th><th scope="col">Adoption</th><th scope="col">Retention</th><th scope="col">Frequency</th><th scope="col">Completion</th><th scope="col">Verdict</th></tr></thead>

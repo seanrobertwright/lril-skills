@@ -27,14 +27,15 @@
  *   many records carry each, most first and then by name. The ingestion counts in `inputs` (files, records, duplicates, conflicts, skipped lines,
  *   newer-schema records, dev records) cover everything read, whatever its date.
  * - Each feature, retired ones included, carries its qualitative notes from `notes.md` (see
- *   `notes.mjs`) as `notes`, and the model's `notes` says what was read and set aside. Notes are
+ *   `notes.mjs`) as `notes`, and the model's `notes` says what was read and set aside and holds the
+ *   app-level `## app` notes when the plan declares no `app` feature. Notes are
  *   attached after the measures and verdicts are decided and never feed into them.
  */
 
 import { applyAliases } from './aliases.mjs';
 
-import { matchNotes, noNotes, parseNotes } from './notes.mjs';
 import { DAY_MS, isoDay, isoTimestamp, isoWeekStart, trailingWeeks } from './dates.mjs';
+import { matchNotes, noNotes, parseNotes } from './notes.mjs';
 import { median } from './stats.mjs';
 import { decideVerdict, frequencyMeasure, rateMeasure } from './verdict.mjs';
 import { atLeast } from './versions.mjs';
@@ -168,8 +169,8 @@ function featureModel(f, units, records, lastMs) {
 }
 
 /**
- * The report model. `notes` is `{ file, found, error, text }` from `readNotes`; it defaults to no
- * notes file.
+ * The report model. `notes` is `{ file, found, error, text }`: `file` is the notes path and the
+ * rest is what `readNotes` returned for it. It defaults to no notes file.
  */
 export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs, notes = { file: null, found: false, error: null, text: '' } }) {
   const live = applyAliases(inbox.records, plan).filter((r) => !r.dev);
@@ -198,7 +199,7 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs, no
     return featureModel(f, units, records, lastInWindow ?? 0);
   });
   const parsed = parseNotes(notes.text);
-  const { byFeature: notesByFeature, unmatched } = matchNotes(parsed, plan, { fromMs, toMs });
+  const { byFeature: notesByFeature, app: appNotes, unmatched } = matchNotes(parsed, plan, { fromMs, toMs });
   const annotated = measured.map((f) => ({ ...f, notes: notesByFeature.get(f.id) ?? noNotes() }));
   const features = annotated.filter((f) => f.retired === undefined);
   const retired = annotated.filter((f) => f.retired !== undefined);
@@ -221,7 +222,7 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs, no
       devExcluded: inbox.records.length - live.length,
     },
     unknownEvents: unknownEvents(plan, inWindow),
-    notes: { file: notes.file, found: notes.found, error: notes.error, unmatched, setAside: parsed.setAside },
+    notes: { file: notes.file, found: notes.found, error: notes.error, app: appNotes, unmatched, setAside: parsed.setAside },
     people: { active: units.size, installs: installs.size },
     features,
     retired,
