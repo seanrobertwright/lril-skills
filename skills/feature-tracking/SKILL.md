@@ -1,6 +1,6 @@
 ---
 name: feature-tracking
-description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption, retention, frequency and completion, and a keep, improve, cut or not-enough-data verdict that says when it is only leaning, plus a short summary in chat. Use when the user types /feature-tracking analyse, or asks which features get used, whether to keep or cut a feature, or for a feature usage report.
+description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption, retention, frequency and completion, and a keep, improve, cut or not-enough-data verdict that says when it is only leaning, plus a short summary in chat. The setup mode copies the event logger and an empty tracking plan into an Electron app, or upgrades an old copy with the user's consent. Use when the user types /feature-tracking setup or /feature-tracking analyse, asks to add usage tracking to their app, or asks which features get used, whether to keep or cut a feature, or for a feature usage report.
 ---
 
 # Feature Tracking
@@ -10,8 +10,9 @@ one file per app run. People export them and send them to the developer, who dro
 app's inbox folder. This skill reads them against the app's **tracking plan** and reports on each
 feature.
 
-This version has one mode, `analyse`. Run it when the user types `/feature-tracking analyse` or
-asks how their features are being used.
+This version has two modes. Run [`setup`](#setup) when the user types `/feature-tracking setup`
+or asks to add usage tracking to their app. Run `analyse` when the user types
+`/feature-tracking analyse` or asks how their features are being used.
 
 ## analyse
 
@@ -234,6 +235,81 @@ and someone's former id, when an event name is both live and a former name, when
 claim the same former id or name (including a full former event name under another feature's
 former id, such as `focus.done` when `calm` lists `focus`), or when a `formerly` entry is not a
 valid id or name.
+
+## setup
+
+Copy the logger into an Electron app, with an empty tracking plan beside it, or upgrade a copy
+that is out of date. Setup never writes until the user agrees.
+
+### 1. Find the app folder
+
+The **app folder** is the folder holding the app's `package.json`, usually the repo root. Use
+the one the user names, or the current project when they name none.
+
+The **tracking folder** is where the logger and the plan live: `src/feature-tracking/` inside
+the app folder by default. When the user wants it elsewhere, or an existing copy lives
+elsewhere, pass `--into <folder>`, relative to the app folder. Pass the same `--into` on every
+later run, or setup will look in the default folder and offer a fresh copy there.
+
+### 2. Run the script without consent
+
+```bash
+node <this skill's folder>/scripts/setup.mjs <app folder> [--into <folder>]
+```
+
+This run only reports. The script:
+
+- checks its arguments first: a missing app folder or one that does not exist, an `--into` that
+  is empty, absolute or outside the app folder (including through a link), a tracking folder that is a file, or an unknown
+  flag stops the run (exit 2) with a message saying what is wrong
+- detects the app's kind. An app is Electron when its `package.json` lists `electron` in
+  `dependencies` or `devDependencies`. Any other project, or a folder with no `package.json`,
+  is refused (exit 2) with a message saying so, and nothing is written. Tauri is not supported
+  yet
+- compares each template file in `templates/core/` and `templates/electron/` with the app's
+  copy at the same path in the tracking folder, by its
+  [template version header](templates/README.md#template-version-header), and lists each as:
+  - `new`: no copy yet; setup will copy it
+  - `current`: the copy has the template's version; left alone
+  - `stale`: the copy has an older version. The line shows both versions and how many lines the
+    upgrade adds and removes. An upgrade replaces the whole file, so any edits made to the copy
+    are lost
+  - `newer`: the copy has a newer version than the skill's; left alone
+  - `unrecognised`: the copy has no header for that file, is not a file, or its path inside the
+    tracking folder passes through a symbolic link or junction; left alone, and nothing is
+    written through the link
+- lists `plan.ts`, the tracking plan, as `new` (setup will create it with no features), `exists`
+  (left alone, whatever it holds) or `unrecognised` (a link or not a file; left alone)
+- prints the list and ends with "Nothing written", or says the copy is up to date
+
+Add `--json` when you need the report model: stdout's first line is then the model as JSON
+(`runtime`, `app`, `folder`, `files` with each `path`, `state`, `from`, `to` and, for a stale
+file, `added` and `removed`, then `plan`, `pending`, `wrote` and `written`), and the summary
+follows it.
+
+### 3. Ask, then run with consent
+
+Show the user the list. When anything is `stale`, say which files an upgrade replaces and that
+their own edits to those files are lost; offer to show the full change with a diff of their
+copy against the template file under `templates/` before they decide. Ask whether to go ahead.
+Only when the user agrees, run the same command with `--yes`:
+
+```bash
+node <this skill's folder>/scripts/setup.mjs <app folder> [--into <folder>] --yes
+```
+
+With `--yes` the script copies the `new` files, replaces the `stale` ones and creates `plan.ts`
+when the folder has none. It never touches a `current`, `newer` or `unrecognised` file, an
+existing `plan.ts`, or any other file in the tracking folder. It ends with the files it wrote.
+If the user declines, write nothing and say so.
+
+### 4. Wire it in
+
+Setup copies files only. Tell the user what is left, following
+[templates/README.md](templates/README.md): call `setupTrackingMain` in the main process,
+`exposeTracking` in the preload script and `startRendererTracking` in the renderer, and set
+`allowImportingTsExtensions` or `rewriteRelativeImportExtensions` in the app's `tsconfig.json`.
+The new plan has no features, so `analyse` refuses it until a feature is added.
 
 ## Logger templates
 

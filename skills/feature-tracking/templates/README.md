@@ -1,8 +1,8 @@
 # Logger templates
 
-The logger source an app copies in. The planned `/feature-tracking setup` mode will copy these
-files into an app; until it exists, copy them by hand. The app owns its copy: there is no
-package to install.
+The logger source an app copies in. `/feature-tracking setup` copies these files into the
+app's tracking folder (see the skill's SKILL.md). The app owns its copy: there is no package to
+install.
 
 | File | Runs in | What it does |
 | --- | --- | --- |
@@ -62,8 +62,8 @@ The first line of every template file is its template version header:
 
 `<path>` is the file's path inside this folder, such as `electron/writer.ts`. `<version>` is a
 positive integer, raised whenever the file changes in a way an app's copy should pick up. The
-planned setup mode will compare the header of an app's copy with the header here to tell when
-the copy is out of date.
+setup script compares the header of an app's copy with the header here to tell when the copy is
+out of date, and replaces an older copy only when the user agrees.
 The header version is separate from the record format version `v`.
 
 ## Sequence numbers
