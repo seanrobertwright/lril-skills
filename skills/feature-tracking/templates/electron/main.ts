@@ -88,11 +88,23 @@ function originOf(url: string): string | null {
 }
 
 /**
+ * Whether `origin` names an origin and nothing more: no user info, no path other than `/`, no
+ * query and no hash (not even an empty `?` or `#`), so a narrower-looking argument such as
+ * `http://localhost:5173/admin` is refused rather than silently widened to its whole origin.
+ */
+function isBareOrigin(origin: string): boolean {
+  if (origin.includes('?') || origin.includes('#')) return false;
+  const parsed = new URL(origin);
+  return parsed.username === '' && parsed.password === '' && (parsed.pathname === '' || parsed.pathname === '/');
+}
+
+/**
  * An `isTrustedSender` check that accepts a message only when its frame's URL has exactly one of
  * `origins` as its origin, for example `trustOrigins('app://main', 'http://localhost:5173')`.
- * Origins are compared whole, by equality, never by prefix. Each origin needs a host: `file:`
- * pages have no origin to compare, so an app that loads `file:` pages should serve them from a
- * custom protocol instead, or write its own check.
+ * Origins are compared whole, by equality, never by prefix. Each argument must be an origin
+ * only: one with a path other than `/`, a query, a hash or user info throws. Each needs a host:
+ * `file:` pages have no origin to compare, so an app that loads `file:` pages should serve them
+ * from a custom protocol instead, or write its own check.
  */
 export function trustOrigins(...origins: string[]): (event: IpcEvent) => boolean {
   if (origins.length === 0) throw new TypeError('feature-tracking: trustOrigins needs at least one origin');
@@ -100,6 +112,11 @@ export function trustOrigins(...origins: string[]): (event: IpcEvent) => boolean
   for (const origin of origins) {
     const parsed = typeof origin === 'string' ? originOf(origin) : null;
     if (parsed === null) throw new TypeError(`feature-tracking: not an origin with a host: ${JSON.stringify(origin)}`);
+    if (!isBareOrigin(origin)) {
+      throw new TypeError(
+        `feature-tracking: give an origin only, with no path, query, hash or user info: ${JSON.stringify(origin)}`,
+      );
+    }
     allowed.add(parsed);
   }
   return (event) => {

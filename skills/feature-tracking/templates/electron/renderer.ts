@@ -5,8 +5,8 @@
  * main-process writer. Listing, moving and exporting run files happen in the main process, so the
  * renderer sink's `finished`, `markSent` and `export` reject.
  *
- * Start one tracker per run. Two windows that each start one would both count `seq` from 1 in
- * the same run.
+ * Every window may start its own tracker. The main-process writer stamps each record's `seq`
+ * with its own per-run count, so records from several windows keep unique keys.
  */
 
 import { createTracker } from '../core/track.ts';

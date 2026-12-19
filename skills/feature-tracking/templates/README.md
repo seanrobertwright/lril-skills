@@ -33,12 +33,16 @@ setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') })
 ```
 
 It compares the origin of `event.senderFrame.url` with each given origin for equality, never by
-prefix. Pages loaded from `file:` have no origin to compare, so serve them from a custom
+prefix. Give origins only: an argument with a path other than `/`, a query, a hash or user info
+throws. Pages loaded from `file:` have no origin to compare, so serve them from a custom
 protocol or write your own check.
 
-Every record must parse as a v1 record. The main process keeps only its `ts`, `name`, `props`
-and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own session,
-and the writer stamps `seq`.
+Every record must parse as a v1 record within `RECORD_LIMITS` from `core/track.ts`: a `name` of
+at most 200 characters, at most 32 props, prop keys of at most 64 characters, string prop values
+of at most 256 characters, and a `user` label of at most 128 characters. A record over a limit
+is refused and reported to `onError`. The main process keeps only a record's `ts`, `name`,
+`props` and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own
+session, and the writer stamps `seq`.
 
 Listing, moving and exporting run files are not on IPC. The "Export usage data" menu item and
 any later uploader run in the main process and call the `writer` that `setupTrackingMain`

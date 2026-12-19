@@ -177,10 +177,27 @@ function isFlatValue(value: unknown): value is PropValueOnDisk {
 }
 
 /**
+ * Size limits on a record received from outside the process, so one bad sender cannot fill the
+ * disk. Lengths count UTF-16 code units, as JavaScript's `length` does.
+ */
+export const RECORD_LIMITS = {
+  /** The longest `name`, `<feature>.<event>`. */
+  nameLength: 200,
+  /** The most keys in `props`. */
+  propsKeys: 32,
+  /** The longest prop key. */
+  propKeyLength: 64,
+  /** The longest string prop value. */
+  stringPropLength: 256,
+  /** The longest `user` label. */
+  userLength: 128,
+} as const;
+
+/**
  * Checks a value received from outside the process (for example over IPC) against the v1 record
- * format. Returns the record, or throws a TypeError naming the first problem. The event name is
- * checked for its `<feature>.<event>` shape only, never against the plan, so undeclared events
- * pass.
+ * format and `RECORD_LIMITS`. Returns the record, or throws a TypeError naming the first problem.
+ * The event name is checked for its `<feature>.<event>` shape and length only, never against the
+ * plan, so undeclared events pass.
  */
 export function parseRecord(value: unknown): LogRecord {
   const fail = (problem: string): never => {
@@ -193,15 +210,27 @@ export function parseRecord(value: unknown): LogRecord {
   if (typeof r.ts !== 'string' || !TS_RE.test(r.ts)) fail('ts is not ISO 8601 UTC with milliseconds');
   if (!Number.isInteger(r.seq) || (r.seq as number) < 1) fail('seq is not a positive integer');
   if (typeof r.name !== 'string' || !NAME_RE.test(r.name)) fail('name is not <feature>.<event>');
+  if ((r.name as string).length > RECORD_LIMITS.nameLength) fail(`name is longer than ${RECORD_LIMITS.nameLength}`);
   const props = r.props;
   if (props === null || typeof props !== 'object' || Array.isArray(props)) fail('props is not an object');
-  for (const [key, prop] of Object.entries(props as object)) if (!isFlatValue(prop)) fail(`prop ${key} is not flat`);
+  const entries = Object.entries(props as object);
+  if (entries.length > RECORD_LIMITS.propsKeys) fail(`props has more than ${RECORD_LIMITS.propsKeys} keys`);
+  for (const [key, prop] of entries) {
+    if (key.length > RECORD_LIMITS.propKeyLength) fail(`a prop key is longer than ${RECORD_LIMITS.propKeyLength}`);
+    if (!isFlatValue(prop)) fail(`prop ${key} is not flat`);
+    if (typeof prop === 'string' && prop.length > RECORD_LIMITS.stringPropLength) {
+      fail(`prop ${key} is longer than ${RECORD_LIMITS.stringPropLength}`);
+    }
+  }
   for (const key of ['install', 'run', 'app', 'os']) {
     if (typeof r[key] !== 'string' || (r[key] as string).length === 0) fail(`${key} is not a non-empty string`);
   }
   if (!RUNTIMES.includes(r.runtime as string)) fail('runtime is not tauri, electron or web');
   if (typeof r.dev !== 'boolean') fail('dev is not a boolean');
-  if (Object.hasOwn(r, 'user') && (typeof r.user !== 'string' || r.user.length === 0)) fail('user is not a non-empty string');
+  if (Object.hasOwn(r, 'user')) {
+    if (typeof r.user !== 'string' || r.user.length === 0) fail('user is not a non-empty string');
+    if ((r.user as string).length > RECORD_LIMITS.userLength) fail(`user is longer than ${RECORD_LIMITS.userLength}`);
+  }
   return r as unknown as LogRecord;
 }
 
