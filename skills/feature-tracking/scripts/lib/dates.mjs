@@ -54,3 +54,44 @@ export function readableUtc(ms) {
   const iso = isoTimestamp(ms);
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 }
+
+export const DAY_MS = 86_400_000;
+export const WEEK_MS = 7 * DAY_MS;
+
+const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Parse a calendar date `YYYY-MM-DD` as the start of that UTC day. Returns epoch milliseconds, or null. */
+export function parseDay(value) {
+  const match = typeof value === 'string' ? DAY_RE.exec(value) : null;
+  if (!match) return null;
+  const [year, month, day] = match.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
+  return Date.UTC(year, month - 1, day);
+}
+
+/** The start (00:00 UTC) of the UTC day holding `ms`. */
+export function utcDayStart(ms) {
+  return Math.floor(ms / DAY_MS) * DAY_MS;
+}
+
+/** The start (Monday 00:00 UTC) of the ISO week holding `ms`. Doubles as the week's key. */
+export function isoWeekStart(ms) {
+  const day = utcDayStart(ms);
+  const sinceMonday = (new Date(day).getUTCDay() + 6) % 7;
+  return day - sinceMonday * DAY_MS;
+}
+
+/** Epoch milliseconds as its UTC calendar date, such as `2026-12-18`. */
+export function isoDay(ms) {
+  return isoTimestamp(ms).slice(0, 10);
+}
+
+/**
+ * The trailing window of `weeks` ISO weeks that ends with the UTC day `untilDayMs`: from the
+ * Monday that starts the first week up to, but not including, the day after `untilDayMs`.
+ * Returns `{ fromMs, toMs }`, `toMs` exclusive.
+ */
+export function trailingWeeks(untilDayMs, weeks) {
+  const lastDay = utcDayStart(untilDayMs);
+  return { fromMs: isoWeekStart(lastDay) - (weeks - 1) * WEEK_MS, toMs: lastDay + DAY_MS };
+}

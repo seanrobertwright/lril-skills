@@ -13,6 +13,12 @@ export const SCRIPT = fileURLToPath(new URL('./analyse.mjs', import.meta.url));
 export const FIXTURE_PLAN = fileURLToPath(new URL('./fixtures/plan.ts', import.meta.url));
 
 /**
+ * The `skip` option for suites that load a plan: false on a Node that strips TypeScript types,
+ * and a reason otherwise, so those suites skip cleanly instead of failing on an older Node.
+ */
+export const SKIP_WITHOUT_STRIPPING = process.features?.typescript ? false : 'needs a Node.js with TypeScript type stripping';
+
+/**
  * The variables a spawned Node needs to start, copied from this process. Nothing else is passed,
  * so `NODE_OPTIONS` or a real `FEATURE_TRACKING_HOME` in the shell never leaks into a case.
  */

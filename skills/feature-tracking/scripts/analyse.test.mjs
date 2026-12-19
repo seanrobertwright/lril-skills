@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 
 import {
   FIXTURE_PLAN,
+  SKIP_WITHOUT_STRIPPING,
   inboxFor,
   record,
   runAnalyse,
@@ -15,15 +16,24 @@ import {
 
 const APP = 'demo-app';
 
+/** Ends the report window on a fixed day, so records dated December 2026 stay inside it. */
+const UNTIL = ['--until', '2026-12-18'];
+
 function feature(model, id) {
   const found = model.features.find((f) => f.id === id);
   assert.ok(found, `feature ${id} in the model`);
   return found;
 }
 
+/** A feature's adoption counts and rate, without its interval, bar and state. */
+function adoption(f) {
+  const { adopters, eligible, rate } = f.measures.adoption;
+  return { adopters, eligible, rate };
+}
+
 /** Run analyse for APP with the fixture plan (or `plan`) and --json; assert success. */
 function analyseJson(home, { plan = FIXTURE_PLAN, extra = [] } = {}) {
-  const result = runAnalyse([APP, '--plan', plan, '--json', ...extra], { home });
+  const result = runAnalyse([APP, '--plan', plan, '--json', ...UNTIL, ...extra], { home });
   assert.equal(result.status, 0, result.stderr);
   return { ...splitJsonOutput(result.stdout), stderr: result.stderr };
 }
@@ -34,7 +44,7 @@ function writePlan(dir, source, name = 'plan.ts') {
   return file;
 }
 
-describe('analyse: adoption end to end', () => {
+describe('analyse: adoption end to end', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('counts adopters out of all active people, per feature', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -50,9 +60,9 @@ describe('analyse: adoption end to end', () => {
 
       assert.equal(model.app, APP);
       assert.equal(model.people.active, 3);
-      assert.deepEqual(feature(model, 'export').adoption, { adopters: 1, eligible: 3, rate: 1 / 3 });
-      assert.deepEqual(feature(model, 'search').adoption, { adopters: 2, eligible: 3, rate: 2 / 3 });
-      assert.deepEqual(feature(model, 'share').adoption, { adopters: 0, eligible: 3, rate: 0 });
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 1, eligible: 3, rate: 1 / 3 });
+      assert.deepEqual(adoption(feature(model, 'search')), { adopters: 2, eligible: 3, rate: 2 / 3 });
+      assert.deepEqual(adoption(feature(model, 'share')), { adopters: 0, eligible: 3, rate: 0 });
       assert.deepEqual(
         model.features.map((f) => f.id),
         ['export', 'search', 'share'],
@@ -78,8 +88,8 @@ describe('analyse: adoption end to end', () => {
 
       assert.equal(model.people.active, 3);
       assert.equal(model.people.installs, 4);
-      assert.deepEqual(feature(model, 'search').adoption, { adopters: 2, eligible: 3, rate: 2 / 3 });
-      assert.deepEqual(feature(model, 'export').adoption, { adopters: 1, eligible: 3, rate: 1 / 3 });
+      assert.deepEqual(adoption(feature(model, 'search')), { adopters: 2, eligible: 3, rate: 2 / 3 });
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 1, eligible: 3, rate: 1 / 3 });
     });
   });
 
@@ -96,7 +106,7 @@ describe('analyse: adoption end to end', () => {
 
       assert.equal(model.people.active, 1);
       assert.equal(model.inputs.devExcluded, 2);
-      assert.deepEqual(feature(model, 'export').adoption, { adopters: 0, eligible: 1, rate: 0 });
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 0, eligible: 1, rate: 0 });
     });
   });
 
@@ -112,7 +122,7 @@ describe('analyse: adoption end to end', () => {
       const { model } = analyseJson(home);
 
       assert.equal(model.people.active, 3);
-      assert.deepEqual(feature(model, 'export').adoption, { adopters: 1, eligible: 3, rate: 1 / 3 });
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 1, eligible: 3, rate: 1 / 3 });
     });
   });
 
@@ -171,7 +181,7 @@ describe('analyse: adoption end to end', () => {
       const { model } = analyseJson(home, { extra: ['--from', elsewhere] });
 
       assert.equal(model.inputs.folder, path.resolve(elsewhere));
-      assert.deepEqual(feature(model, 'share').adoption, { adopters: 1, eligible: 1, rate: 1 });
+      assert.deepEqual(adoption(feature(model, 'share')), { adopters: 1, eligible: 1, rate: 1 });
     });
   });
 
@@ -180,13 +190,13 @@ describe('analyse: adoption end to end', () => {
       inboxFor(home, APP);
       const { model, summary } = analyseJson(home);
       assert.equal(model.people.active, 0);
-      assert.deepEqual(feature(model, 'export').adoption, { adopters: 0, eligible: 0, rate: null });
+      assert.deepEqual(adoption(feature(model, 'export')), { adopters: 0, eligible: 0, rate: null });
       assert.match(summary, /No active people/);
     });
   });
 });
 
-describe('analyse: report output', () => {
+describe('analyse: report output', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   it('writes a self-contained HTML report under the app folder and prints a Markdown summary', () => {
     withTempDir((home) => {
       const inbox = inboxFor(home, APP);
@@ -195,7 +205,7 @@ describe('analyse: report output', () => {
         record({ install: 'b', name: 'search.run' }),
       ]);
 
-      const result = runAnalyse([APP, '--plan', FIXTURE_PLAN], { home });
+      const result = runAnalyse([APP, '--plan', FIXTURE_PLAN, ...UNTIL], { home });
       assert.equal(result.status, 0, result.stderr);
 
       // Without --json, stdout is the chat summary alone.
@@ -256,7 +266,7 @@ describe('analyse: report output', () => {
       ]);
 
       const { model } = analyseJson(home, { plan });
-      assert.deepEqual(model.features[0].adoption, { adopters: 1, eligible: 1, rate: 1 });
+      assert.deepEqual(adoption(model.features[0]), { adopters: 1, eligible: 1, rate: 1 });
 
       const html = fs.readFileSync(model.htmlPath, 'utf8');
       assert.doesNotMatch(html, /<img/i);
@@ -269,7 +279,7 @@ describe('analyse: report output', () => {
   });
 });
 
-describe('analyse: boundary checks', () => {
+describe('analyse: boundary checks', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   function expectUsageError(args, pattern, home) {
     const result = runAnalyse(args, { home });
     assert.equal(result.status, 2, `${args.join(' ')}\n${result.stderr}`);
@@ -296,7 +306,7 @@ describe('analyse: boundary checks', () => {
       expectUsageError([APP, '--plan', ''], /--plan must not be empty/, home);
       expectUsageError([APP], /--plan is required/, home);
       expectUsageError([APP, '--plan', FIXTURE_PLAN, '--json', '--json'], /--json given twice/, home);
-      expectUsageError([APP, '--plan', FIXTURE_PLAN, '--window', '8'], /unknown argument "--window"/, home);
+      expectUsageError([APP, '--plan', FIXTURE_PLAN, '--weeks', '8'], /unknown argument "--weeks"/, home);
       expectUsageError([APP, 'other', '--plan', FIXTURE_PLAN], /unexpected argument "other"/, home);
     });
   });
@@ -319,7 +329,7 @@ describe('analyse: boundary checks', () => {
   });
 });
 
-describe('analyse: tracking plan validation', () => {
+describe('analyse: tracking plan validation', { skip: SKIP_WITHOUT_STRIPPING }, () => {
   function expectPlanError(source, patterns) {
     withTempDir((home) => {
       inboxFor(home, APP);
