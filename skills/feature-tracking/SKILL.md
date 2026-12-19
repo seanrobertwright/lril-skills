@@ -1,6 +1,6 @@
 ---
 name: feature-tracking
-description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption, retention, frequency and completion, and a keep, improve, cut or not-enough-data verdict that says when it is only leaning, plus a short summary in chat. The setup mode copies the event logger and an empty tracking plan into an Electron app, or upgrades an old copy with the user's consent. Use when the user types /feature-tracking setup or /feature-tracking analyse, asks to add usage tracking to their app, or asks which features get used, whether to keep or cut a feature, or for a feature usage report.
+description: Measure which features of a desktop app (Tauri or Electron) people actually use. Three modes. setup copies the event logger and an empty tracking plan into an Electron app, or upgrades an old copy with consent; instrument adds a feature to the TypeScript tracking plan and puts typed track() calls into its code, for a new or existing feature, including renames, merges, splits and retirement; analyse reads the JSONL run files people exported against the plan and writes an HTML report of each feature's adoption, retention, frequency and completion with a keep, improve, cut or not-enough-data verdict, plus a chat summary. Use for /feature-tracking setup, instrument or analyse; when the user asks to add usage tracking to their app; says "track this feature", "add tracking to X" or "instrument X"; asks to rename, merge, split or retire a tracked feature; or asks "is anyone using X", which features get used, whether to keep or cut a feature, or for a feature usage report.
 ---
 
 # Feature Tracking
@@ -10,9 +10,15 @@ one file per app run. People export them and send them to the developer, who dro
 app's inbox folder. This skill reads them against the app's **tracking plan** and reports on each
 feature.
 
-This version has two modes. Run [`setup`](#setup) when the user types `/feature-tracking setup`
-or asks to add usage tracking to their app. Run `analyse` when the user types
-`/feature-tracking analyse` or asks how their features are being used.
+This skill has three modes:
+
+- Run [`setup`](#setup) when the user types `/feature-tracking setup` or asks to add usage
+  tracking to their app.
+- Run [`instrument`](#instrument) when the user types `/feature-tracking instrument`, asks to
+  track a feature ("track this feature", "add tracking to search"), or asks to rename, merge,
+  split or retire a tracked feature.
+- Run [`analyse`](#analyse) when the user types `/feature-tracking analyse` or asks how their
+  features are being used ("is anyone using search?", "should I cut export?").
 
 ## analyse
 
@@ -103,6 +109,136 @@ Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking
 Give the user the summary as printed, and the report path so they can open it. Say which
 verdicts are only leaning, and never present a leaning verdict or "not enough data" as settled. If the run
 stopped with exit 2, pass on its message as it is and say what to fix. Never guess numbers.
+
+## instrument
+
+Add a feature to the tracking plan and put `track()` calls into the code that implements it, or
+add tracking to a feature that already exists. No script writes anything in this mode: you edit
+the plan and the code, then check both. The
+[worked example](references/instrument-example.md) walks through one feature end to end.
+
+### 1. Read the plan and the code
+
+- Find the plan as in [analyse](#1-find-the-app-id-and-the-plan): the module that exports
+  `plan`, `plan.ts` in the tracking folder (`src/feature-tracking/` by default). When the app
+  has none, it is not set up: offer [`setup`](#setup) first.
+- Find the app's tracker: its call to `startRendererTracking<typeof plan>(…)`. `track()` checks
+  names and props against the plan only when the tracker is made with `<typeof plan>`; if the
+  type argument is missing, say so and add it. If the app makes no tracker yet, setup's wiring
+  is unfinished (see [Wire it in](#4-wire-it-in)).
+- Read the feature's code: where the person starts the action, where it succeeds, and where it
+  is cancelled or fails.
+- Look for an entry the feature already has, under its id or under another id that lists it in
+  `formerly`. Extend that entry rather than add a second one.
+
+### 2. Write the entry
+
+Add one entry to `plan` and keep the `as const` at its end, so `track()` is typed from the
+literal values. The fields (see [Tracking plan](#tracking-plan) for the full rules):
+
+- **Id:** a short internal key without a dot, such as `search`. It never changes when the
+  feature's visible name does, so do not copy the UI label: that goes in `description`. It must
+  not be an id another entry uses or lists in `formerly`.
+- **`description`:** one line saying what the feature does. Required.
+- **`added`:** a version like `1.2.3`, the first app version that will send this feature's
+  records: usually the next release after the `version` in the app's `package.json`. Ask the
+  user when the next version is not clear. A person counts toward the feature from their first
+  record on a version at or after `added`, so an `added` older than the first release with the
+  calls makes people on the versions between count as eligible people who never used it, and an
+  `added` newer than that release ignores the records sent from the versions before it.
+- **`events`:** one per moment a person chose to act and the action happened, usually two to
+  four. Name each for what happened (`ran`, `hit-opened`), never with a dot; the full name
+  `track()` takes is `<feature>.<event>`.
+- **`props`** on an event: each one `'string'`, `'number'`, `'boolean'` or a list of strings
+  such as `['document', 'all']`. Prefer a list when the values are known, and a number for
+  counts and durations. Never send what the person wrote or who they are: no typed text, file
+  names, paths or email addresses. Send a length or a count instead. Keep within the record
+  limits (`RECORD_LIMITS` in `core/track.ts`: at most 32 props, keys up to 64 characters and
+  string values up to 256): the main process refuses a record over a limit and it is not
+  written.
+- **`success`:** `expect`, the tier from [Measures and verdicts](#measures-and-verdicts) (`core`
+  for something most people should use most weeks, `occasional` for something used now and
+  then, `regular` otherwise); `use`, the events that count as a real use when some events are
+  not (opening a panel and closing it is not a use); and `start` with `finish`, given together,
+  when the feature is a flow that can be abandoned. Add a bar override only when the user gives
+  a reason for it.
+
+The plan accepts only the keys it knows. A feature takes `description`, `added`, `retired`,
+`formerly`, `success` and `events`; an event takes `props` and `formerly`; `success` takes the
+keys listed under [Tracking plan](#tracking-plan). Anything else fails plan validation.
+
+### 3. Place the `track()` calls
+
+- Call `track()` once per action, after the action has happened: after the `await` that does the
+  work succeeds, not when a button renders, on hover, or before a step that can still fail.
+- Never call it from code that re-runs on its own, such as a render function or an effect.
+- Put the `start` event where the flow begins and the `finish` event where it succeeds. A
+  cancelled or failed flow sends no `finish`.
+- Pass every prop the event declares and nothing else; an event with no props takes none.
+- `track()` never throws and does nothing while tracking is off, so it needs no `try` or check
+  around it.
+
+### 4. Check
+
+Check the plan with the same validation `analyse` runs, without any run files:
+
+```bash
+node <this skill's folder>/scripts/check-plan.mjs <plan file>
+```
+
+It needs the same Node as `analyse`. On a valid plan it prints `Plan OK` and one line per
+feature (`added`, its tier or `retired` version, former ids, events) and exits 0. Otherwise it
+lists every problem and exits 2; fix them and run it again. The empty plan setup writes fails
+with "the plan declares no features" until the first feature is added.
+
+Then run the app's type check: its `typecheck` script when `package.json` has one, or
+`npx tsc --noEmit` in the app folder. An undeclared event, a wrong or missing prop, or a call to
+a retired feature fails to compile. Fix every error.
+
+Tell the user what you added: the entry, the files where calls went, and the `added` version,
+from which the feature is measured. `analyse` gives a feature no verdict until it has at least 5
+eligible people and 14 days of exposure.
+
+### A feature that already exists
+
+The same steps apply. Set `added` to the release that first ships the new calls, not the
+version the feature first shipped in, for the reason given under `added` above.
+
+When you add an event to a feature already in the plan, keep its `added`. Versions from `added`
+up to the release with the new event cannot send it, so do not make a new event the only `use`
+event until most people have updated.
+
+### Changing an id: warn first
+
+Before you change a feature id or an event id that is already in the plan, stop and tell the
+user what it does, and change it only when they agree:
+
+- Records already sent under the old name count toward the feature only when the old name is
+  listed in `formerly`. Without it they are reported as undeclared events in the data notes, and
+  the feature's history starts again.
+- Every `track()` call using the old name stops compiling, and must change in the same edit.
+
+A new visible name is not a reason to change the id: edit `description` instead. When the id
+does change, use the rules in
+[Renames, merges, splits and retirement](#renames-merges-splits-and-retirement):
+
+- **Rename** a feature or an event: give the entry the new id and list every past id in its
+  `formerly`, as one flat list; for an event, list its past names in the event's `formerly`.
+  Keep the feature's original `added`.
+- **Merge** one feature into another: list the old id in the surviving entry's `formerly` and
+  remove the old entry. When an old event maps to a survivor's event with another name, list
+  the full old name (`tags.added`) in that event's `formerly`. Move the old feature's calls to
+  the survivor's events. The old feature's records count only from versions at or after the
+  survivor's `added`.
+- **Split** one feature into several: keep the old entry and add `retired`, then add each new
+  feature with its own `added` and no `formerly` naming the old id. A retired feature's id is
+  still in the plan, so naming it in a `formerly` fails validation. The new features start
+  fresh: the report never guesses which old use belonged to which new feature. Replace the old
+  calls with calls to the new features.
+- **Retire** a removed feature: add `retired: '<version>'`, the first version that no longer
+  ships it, which must be later than `added`. Keep the entry, so its events stay known.
+  `track()` calls to a retired feature fail to compile, so remove them in the same change.
+  Records from versions at or after `retired` are ignored.
 
 ## Measures and verdicts
 
