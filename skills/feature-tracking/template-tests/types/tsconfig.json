@@ -11,5 +11,11 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "files": ["plan-fixture.ts", "track-types.ts"]
+  "files": [
+    "plan-fixture.ts",
+    "track-types.ts",
+    "instrument-example/plan-before.ts",
+    "instrument-example/plan-after.ts",
+    "instrument-example/search.ts"
+  ]
 }
