@@ -87,6 +87,22 @@ export function resolveTrackingFolder(appFolder, into) {
   return folder;
 }
 
+/**
+ * A destination folder the runtime fixes, such as `src-tauri/src/feature_tracking` for the Rust
+ * templates: `rel` resolved against the app folder. When it exists it must be a folder, and its
+ * real path (through any link on the way) must lie inside the app folder.
+ */
+export function resolveFixedFolder(appFolder, rel) {
+  const folder = path.resolve(appFolder, rel);
+  const shown = rel.split(path.sep).join('/');
+  const stat = statOrNull(folder);
+  if (stat !== null && !stat.isDirectory()) throw new InputError(`${shown} in the app folder is not a folder: ${folder}`);
+  if (!isInside(fs.realpathSync(appFolder), realpathOfDeepestExisting(folder))) {
+    throw new InputError(`${shown} leads outside the app folder through a link; setup will not write there`);
+  }
+  return folder;
+}
+
 /** True when `target` is `root` or below it. Both are real, resolved paths. */
 export function isInside(root, target) {
   const rel = path.relative(root, target);

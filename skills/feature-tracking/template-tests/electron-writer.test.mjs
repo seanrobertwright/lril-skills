@@ -355,3 +355,87 @@ describe('nothing is ever deleted', () => {
     assert.deepEqual(kept, written.sort());
   });
 });
+
+/**
+ * Make a link at `link` to `target`: a folder (`dir`, a junction on Windows) or a file (`file`).
+ * Returns false when the OS refuses, such as Windows without the privilege for file links.
+ */
+async function tryLink(target, link, kind) {
+  const { symlinkSync } = await import('node:fs');
+  try {
+    symlinkSync(target, link, kind === 'dir' ? 'junction' : 'file');
+    return true;
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'EACCES' || error.code === 'ENOSYS') return false;
+    throw error;
+  }
+}
+
+describe('links are never followed', () => {
+  let outside;
+  beforeEach(() => {
+    outside = mkdtempSync(join(tmpdir(), 'ft-outside-'));
+  });
+  afterEach(() => {
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('does not list, move or export a link named like a run file', async (t) => {
+    const { writeFileSync } = await import('node:fs');
+    const secret = join(outside, 'secret.txt');
+    writeFileSync(secret, 'not a run file');
+    const link = join(dir, `events-2026-12-18-${RUN_B}.jsonl`);
+    if (!(await tryLink(secret, link, 'file'))) return t.skip('this OS refused to create a file link');
+    const w = writer();
+    w.append(record(1));
+    assert.deepEqual(await w.finished(), []);
+    await assert.rejects(w.markSent({ id: `events-2026-12-18-${RUN_B}.jsonl`, file: link }), /not a finished run file/);
+    assert.deepEqual(readZip(await w.export()).map((e) => e.name), [`events-2026-12-18-${RUN_A}.jsonl`]);
+    assert.equal(readFileSync(secret, 'utf8'), 'not a run file');
+    w.close();
+  });
+
+  it('never writes the current file through a link', async (t) => {
+    const { existsSync } = await import('node:fs');
+    const target = join(outside, 'elsewhere.jsonl');
+    if (!(await tryLink(target, join(dir, `events-2026-12-18-${RUN_A}.jsonl`), 'file'))) {
+      return t.skip('this OS refused to create a file link');
+    }
+    const w = writer();
+    assert.throws(() => w.append(record(1)), /link/);
+    assert.equal(existsSync(target), false);
+    w.close();
+  });
+
+  it('refuses a sent/ that is a link, for markSent and export', async (t) => {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(join(outside, `events-2026-12-18-${RUN_B}.jsonl`), 'outside\n');
+    const old = writer(RUN_B);
+    old.append(record(1, RUN_B));
+    old.close();
+    if (!(await tryLink(outside, join(dir, 'sent'), 'dir'))) return t.skip('this OS refused to create a folder link');
+    const w = writer();
+    const [batch] = await w.finished();
+    await assert.rejects(w.markSent(batch), /link or not a folder/);
+    await assert.rejects(w.export(), /link or not a folder/);
+    assert.equal(lines(readFileSync(join(dir, batch.id), 'utf8')).length, 1);
+    assert.equal(readFileSync(join(outside, `events-2026-12-18-${RUN_B}.jsonl`), 'utf8'), 'outside\n');
+    w.close();
+  });
+
+  it('never replaces a dangling link already in sent/', async (t) => {
+    const { lstatSync, mkdirSync } = await import('node:fs');
+    const old = writer(RUN_B);
+    old.append(record(1, RUN_B));
+    old.close();
+    mkdirSync(join(dir, 'sent'));
+    const dangling = join(dir, 'sent', `events-2026-12-18-${RUN_B}.jsonl`);
+    if (!(await tryLink(join(dir, 'missing.jsonl'), dangling, 'file'))) return t.skip('this OS refused to create a file link');
+    const w = writer();
+    const [batch] = await w.finished();
+    await assert.rejects(w.markSent(batch), /already in sent/);
+    assert.equal(lines(readFileSync(join(dir, batch.id), 'utf8')).length, 1);
+    assert.ok(lstatSync(dangling).isSymbolicLink());
+    w.close();
+  });
+});

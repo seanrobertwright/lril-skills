@@ -1,7 +1,8 @@
 # Logger templates
 
 The logger source an app copies in. `/feature-tracking setup` copies these files into the
-app's tracking folder (see the skill's SKILL.md). The app owns its copy: there is no package to
+app's tracking folder, and for a Tauri app the Rust side into `src-tauri/src/feature_tracking/`
+(see the skill's SKILL.md). The app owns its copy: there is no package to
 install.
 
 | File | Runs in | What it does |
@@ -14,19 +15,35 @@ install.
 | `electron/preload.ts` | preload | `exposeTracking({ contextBridge, ipcRenderer })`: exposes `window.featureTracking` |
 | `electron/renderer.ts` | renderer | `startRendererTracking({ enabled })`: a tracker whose `Sink` sends records over IPC |
 | `electron/channels.ts` | main, preload | the IPC channel names |
+| `tauri/webview.ts` | Tauri webview | `startWebviewTracking({ invoke, enabled })`: a tracker whose `Sink` sends records over Tauri IPC |
+| `tauri-rust/writer.rs` | Tauri core | the only writer: run files, size-cap parts, `current_file`, `finished`, `mark_sent`, `export` |
+| `tauri-rust/tracking.rs` | Tauri core | `Tracking`: the session, the webview's `append`, Rust-side `track`, and the writer calls |
+| `tauri-rust/commands.rs` | Tauri core | the Tauri glue: `setup_tracking` and the two commands |
+| `tauri-rust/record.rs` | Tauri core | the v1 record, `parse_record` and `RECORD_LIMITS`, as in `core/track.ts` |
+| `tauri-rust/session.rs` | Tauri core | the install id kept between launches and the run id |
+| `tauri-rust/trust.rs` | Tauri core | `TrustedOrigins`: which pages may call the commands |
+| `tauri-rust/clock.rs` | Tauri core | the Rust side's one date helper: UTC timestamps and dates |
+| `tauri-rust/zip.rs` | Tauri core | the export zip, with stored entries and no crate |
+| `tauri-rust/mod.rs` | Tauri core | the `feature_tracking` module |
 
 The Electron modules take Electron's `app`, `ipcMain`, `ipcRenderer` and `contextBridge` as
-arguments instead of importing `electron`, so they run and are tested in plain Node.
+arguments instead of importing `electron`, so they run and are tested in plain Node. The same
+goes for `tauri/webview.ts`, which takes Tauri's `invoke`.
+
+Setup copies `core/` and `electron/` or `core/` and `tauri/` into the app's tracking folder. For
+Tauri it copies the files of `tauri-rust/` into `src-tauri/src/feature_tracking/`, without the
+`tauri-rust/` folder name, because Rust modules must live in the crate's `src/` folder. That
+folder is fixed: `--into` moves only the TypeScript side.
 
 The templates import each other with `.ts` extensions. The app's `tsconfig.json` needs
 `allowImportingTsExtensions` (with `noEmit`, as bundler setups such as Vite use) or
 `rewriteRelativeImportExtensions` (when `tsc` emits the JavaScript).
 
-## IPC and trust
+## Electron IPC and trust
 
-Renderers reach the writer through two IPC channels only: the run's session and `append`. The
-main process refuses a message on either unless the app's `isTrustedSender(event)` accepts its
-sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
+In Electron, renderers reach the writer through two IPC channels only: the run's session and
+`append`. The main process refuses a message on either unless the app's
+`isTrustedSender(event)` accepts its sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
 
 ```ts
 setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') });
@@ -52,6 +69,127 @@ returns. `markSent` accepts only a batch id the writer itself lists in `finished
 that file from the log folder into `sent/`; the batch's `file` field is never used to find the
 file.
 
+## Tauri wiring
+
+The Rust templates target Tauri v2. Add the crates they use to `src-tauri/Cargo.toml` (most
+Tauri apps already have `serde` and `serde_json`). `serde` and `serde_json` are the versions the
+cargo test is pinned to. `uuid` is used only by `commands.rs`, which the cargo test does not
+build; 1.29.3 is the version it was type-checked with (see
+[Testing the Rust writer](#testing-the-rust-writer)). Later 1.x versions of all three should
+work:
+
+```toml
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+uuid = { version = "1.29.3", features = ["v4"] }
+```
+
+Declare the module and start tracking in `src-tauri/src/lib.rs`:
+
+```rust
+mod feature_tracking;
+
+use tauri::Manager;
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            feature_tracking::setup_tracking(app.handle(), feature_tracking::SetupOptions {
+                trusted_origins: vec!["tauri://localhost".into(), "http://tauri.localhost".into(), "http://localhost:1420".into()],
+                enabled: Box::new(|| true), // read the app's tracking setting here
+                os: None,
+                max_bytes: None,
+                on_error: None,
+            })?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            feature_tracking::commands::feature_tracking_session,
+            feature_tracking::commands::feature_tracking_append,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building the app")
+        .run(|handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                handle.state::<feature_tracking::Tracking>().close();
+            }
+        });
+}
+```
+
+The run files go to `app_log_dir()`, the per-user log folder (`appLogDir()` in the JavaScript
+API). The install id is kept in `<app_data_dir>/feature-tracking/install-id`. Records carry the
+app version from `tauri.conf.json`, `runtime: "tauri"`, and `dev: true` in a development build.
+
+In the webview:
+
+```ts
+import { invoke } from '@tauri-apps/api/core';
+import { startWebviewTracking } from './feature-tracking/tauri/webview.ts';
+import type { plan } from './feature-tracking/plan.ts';
+
+const tracker = await startWebviewTracking<typeof plan>({ invoke, enabled: () => true });
+tracker.track('export.finished', { format: 'pdf', ms: 412 });
+```
+
+Rust code records events through the managed `Tracking`:
+
+```rust
+app.state::<feature_tracking::Tracking>().track("export.finished", serde_json::json!({ "format": "pdf", "ms": 412 }));
+```
+
+Rust-side calls are not type-checked against the plan, so an event the plan does not declare is
+written and kept, and the analysis lists it among the unknown events. Only flat string, number
+and boolean props are kept. A Rust-side record goes through the same checks and `RECORD_LIMITS`
+as a webview's, and a refused one goes to `on_error`; `track` never panics.
+
+### Tauri IPC and trust
+
+The webview reaches the Rust side through two commands only: `feature_tracking_session` and
+`feature_tracking_append`. Each passes the calling webview's URL to `Tracking`, which refuses a
+page unless its origin equals one of `trusted_origins` exactly, never by prefix. Give origins
+only: one with a path other than `/`, a query, a hash or user info is refused at start. A
+production build's pages load from `tauri://localhost` on macOS and Linux and from
+`http://tauri.localhost` on Windows; list the dev server's origin too for development builds.
+
+A Tauri command sees only the calling webview's URL, the top-level page, not the frame inside it
+that made the call. Electron's check reads the calling frame's own URL, so it can refuse an
+`<iframe>`; the Tauri check cannot. Any frame inside a trusted page can call the two commands,
+so do not load untrusted content in frames of the app's own pages.
+
+Pages from a remote (non-local) origin cannot call app commands at all unless a capability
+grants them with `remote`. Without an app manifest, Tauri lets every local window of the app call
+every command registered with `generate_handler!`. To limit which windows may call these two, list them in `src-tauri/build.rs`
+with `tauri_build::AppManifest::commands`, which generates an `allow-` and a `deny-` permission
+for each, and grant the `allow-` permissions in a capability file to the windows that track:
+
+```rust
+fn main() {
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&["feature_tracking_session", "feature_tracking_append"]),
+    ))
+    .expect("failed to run tauri-build");
+}
+```
+
+Once an app manifest lists commands, an app command it leaves out is no longer callable from the
+webview, so list every app command the app registers.
+
+As in Electron, every record from the webview must parse as a v1 record within `RECORD_LIMITS`
+(`tauri-rust/record.rs` holds the same limits, counted in UTF-16 code units as JavaScript
+counts them). A refused record is not written and goes to `on_error`, which prints to standard
+error unless the app passes its own. The Rust side keeps only a record's `ts`, `name`, `props`
+and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own session,
+and the writer stamps `seq`.
+
+`finished`, `mark_sent` and `export` are not commands. The "Export usage data" menu item and
+any later uploader run on the Rust side and call them on `app.state::<Tracking>()`. `mark_sent`
+accepts only a batch id the writer itself lists in `finished()`, and moves that file from the
+log folder into `sent/`; the batch's `file` field is never used to find the file. The Rust
+export zip stores its entries uncompressed; the analyse script reads stored and deflated zips
+alike.
+
 ## Template version header
 
 The first line of every template file is its template version header:
@@ -60,7 +198,9 @@ The first line of every template file is its template version header:
 // feature-tracking template: <path> v<version>
 ```
 
-`<path>` is the file's path inside this folder, such as `electron/writer.ts`. `<version>` is a
+`<path>` is the file's path inside this folder, such as `electron/writer.ts`. Rust templates
+carry the same header as a `//` comment, with their template path (`tauri-rust/writer.rs`) even
+though setup copies them to `src-tauri/src/feature_tracking/writer.rs`. `<version>` is a
 positive integer, raised whenever the file changes in a way an app's copy should pick up. The
 setup script compares the header of an app's copy with the header here to tell when the copy is
 out of date, and replaces an older copy only when the user agrees.
@@ -69,8 +209,9 @@ The header version is separate from the record format version `v`.
 ## Sequence numbers
 
 The analysis treats (`install`, `run`, `seq`) as a record's key. In Electron the main-process
-writer owns `seq`: it stamps every record with its own per-run count and ignores the number a
-window's tracker sent, so any number of windows can track in one run.
+writer owns `seq`, and in Tauri the Rust writer does: it stamps every record with its own
+per-run count and ignores the number a window's tracker sent, so any number of windows (and,
+in Tauri, Rust-side `track` calls) can track in one run.
 
 ## Checking the types
 
@@ -86,9 +227,30 @@ npx -p typescript tsc -p skills/feature-tracking/template-tests/types
 
 No output and exit code 0 mean the types hold.
 
-## Shared run-file fixture
+## Testing the Rust writer
 
-`template-tests/fixtures/` holds a run file in the v1 record format. The fixture test checks
-that the Electron writer writes exactly these bytes for the same records.
-`template-tests/analyse-crosscheck.test.mjs` runs the real analyse script over the same file,
-and over a run file the core and writer produce in the test, and checks every record is read.
+The Rust templates that need no Tauri (every `tauri-rust/` file except `commands.rs` and
+`mod.rs`) have their own cargo test in `template-tests/tauri-writer`. It covers the same
+behaviours as the Electron writer's tests, plus record parsing, install ids, the origin check
+and `Tracking`. It runs outside `npm test`, so the repo's test suite needs no Rust toolchain.
+Run it from the repo root:
+
+```sh
+cargo test --manifest-path skills/feature-tracking/template-tests/tauri-writer/Cargo.toml
+```
+
+`commands.rs` needs the `tauri` crate, so the cargo test leaves it out. It was type-checked
+with `cargo check` against `tauri` 2.13.1 and `uuid` 1.29.3 when written; nothing in this repo
+checks it again. Building a Tauri app with it, as in [Tauri wiring](#tauri-wiring), does.
+
+## Shared run-file fixtures
+
+`template-tests/fixtures/` holds run files in the v1 record format. The fixture test checks
+that the Electron writer writes exactly the bytes of the Electron fixture for the same records.
+The Tauri fixture (the one whose records say `runtime: "tauri"`) was recorded by the Rust
+writer: the cargo test in `tauri-writer/tests/fixture.rs` produces it through `Tracking` and
+checks it still matches byte for byte. To record it again after a deliberate change, run that
+test with `FEATURE_TRACKING_RECORD_FIXTURE=1` set and commit the new file.
+`template-tests/analyse-crosscheck.test.mjs` runs the real analyse script over both fixtures,
+and over a run file the core and Electron writer produce in the test, and checks every record
+is read.
