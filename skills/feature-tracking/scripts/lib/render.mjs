@@ -3,9 +3,8 @@
  * JavaScript) and to a short Markdown summary for chat.
  *
  * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
- * the inbox, so every value
- * passes through esc(), every link through safeHref(), and the page carries a CSP that allows
- * only its own hashed stylesheet.
+ * the inbox, so every value passes through esc(), every link through safeHref(), and the page
+ * carries a CSP that allows only its own hashed stylesheet.
  */
 
 import crypto from 'node:crypto';
