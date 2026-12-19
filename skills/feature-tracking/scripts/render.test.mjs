@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { esc, safeHref } from './lib/render.mjs';
+import { esc, renderHtml, renderMarkdown, safeHref } from './lib/render.mjs';
+import { wilson } from './lib/stats.mjs';
+import { COMPLETION_BAR, REASONS, TIER_BARS, decideVerdict, frequencyMeasure, rateMeasure } from './lib/verdict.mjs';
 
 describe('esc', () => {
   it('escapes HTML metacharacters', () => {
@@ -42,10 +44,6 @@ describe('safeHref', () => {
   });
 });
 
-import { renderHtml, renderMarkdown } from './lib/render.mjs';
-import { wilson } from './lib/stats.mjs';
-import { COMPLETION_BAR, REASONS, TIER_BARS, decideVerdict, frequencyMeasure, rateMeasure } from './lib/verdict.mjs';
-
 /**
  * One feature in the report model's shape, built with the real measure and verdict functions.
  * `starts` and `finishes` null means no completion pair.
@@ -85,11 +83,11 @@ function featureOf({
   };
 }
 
-function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', zips = 0, retired = [] } = {}) {
+function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', days = 54, zips = 0, retired = [] } = {}) {
   return {
     app: 'demo-app',
     generatedAt: '2026-12-18T14:03:22.418Z',
-    window: { weeks, from, to, recordsOutside: 0 },
+    window: { weeks, from, to, days, recordsOutside: 0 },
     period: { from: '2026-11-02T09:00:00.000Z', to: '2026-12-17T10:00:00.000Z' },
     inputs: {
       folder: 'inbox',
@@ -189,6 +187,12 @@ describe('renderHtml: cells that do not apply', () => {
     assert.doesNotMatch(completion, /<svg/);
   });
 
+  it('says only "not judged" for occasional frequency when nobody used it, with no made-up value', () => {
+    const html = renderHtml(modelOf([featureOf({ id: 'unused', tier: 'occasional', adopters: 0 })]));
+    const frequency = cellsOf(rowOf(html, 'unused'))[3];
+    assert.equal(frequency, ' class="measure not-judged"><span class="empty">not judged</span></td>\n');
+  });
+
   it('says "no adopters" for retention and frequency when nobody used it', () => {
     const html = renderHtml(modelOf([featureOf({ id: 'none', adopters: 0 })]));
     const [, adoption, retention, frequency] = cellsOf(rowOf(html, 'none'));
@@ -226,7 +230,8 @@ describe('renderHtml: header, legend and verdict', () => {
     assert.match(legend, /aria-label="How to read the charts"/);
     assert.match(legend, /Dot: the value/);
     assert.match(legend, /Translucent bar: the 90% range/);
-    assert.match(legend, /Black tick: the bar/);
+    assert.match(legend, /Black tick: the bar the measure is judged against</);
+    assert.doesNotMatch(legend, /tier/);
     assert.match(legend, /<li class="meets">[\s\S]*Clearly meets/);
     assert.match(legend, /<li class="borderline">[\s\S]*Borderline/);
     assert.match(legend, /<li class="misses">[\s\S]*Clearly misses/);
@@ -250,6 +255,7 @@ describe('renderHtml: header, legend and verdict', () => {
       weeks: 1,
       from: '2026-12-14',
       to: '2026-12-18',
+      days: 5,
     });
     const warning = /too short for any verdict: it spans 5 days, and a feature needs at least 14 days of exposure/;
     assert.match(renderHtml(short), warning);
@@ -262,6 +268,14 @@ describe('renderHtml: header, legend and verdict', () => {
   it('says the summary counts are distinct records kept', () => {
     const summary = renderMarkdown(modelOf([featureOf({ id: 'a', adopters: 7, retained: 6, value: 2 })]), 'report.html');
     assert.match(summary, /412 distinct records kept from 3 run files/);
+  });
+});
+
+describe('renderHtml: data notes', () => {
+  it('explains why counts come first below 20 eligible people', () => {
+    const html = renderHtml(modelOf([featureOf({ id: 'a', adopters: 7, retained: 6, value: 2 })]));
+    const notes = html.slice(html.indexOf('<h2 id="data-notes">'));
+    assert.match(notes, /Counts come first \(&quot;7 of 9 · 78%&quot;\) for a feature with fewer than 20 eligible people/);
   });
 });
 

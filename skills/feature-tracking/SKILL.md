@@ -71,7 +71,8 @@ The script:
   so one person on two machines counts once
 - leaves out every record with `dev: true`, so the developer's own test clicks never count, and
   every record outside the window
-- reads `ts` as UTC, and groups records into ISO weeks. A `ts` before 1970 makes the record invalid
+- reads `ts` as UTC, and groups records into ISO weeks. A `ts` before 1970-01-01T00:00Z (after
+  its offset) makes the record invalid
 - measures each feature (see [Measures and verdicts](#measures-and-verdicts))
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
   a header (app, window, people and installs, distinct records kept and the run files they came
@@ -90,8 +91,8 @@ The script:
   page has no external assets and no JavaScript, so it opens offline. The data notes say what
   was read, skipped, set aside, de-duplicated and excluded across everything read, whatever its
   date, and list the event names the plan does not declare, with their counts, among the non-dev
-  records in the window. An old name the plan lists in a `formerly`, and an event of a retired
-  feature, is never listed there
+  records in the window (an old name the plan lists in a `formerly`, and an event of a retired
+  feature, is never listed there), and say why counts come first for small groups
 - prints a short Markdown summary to stdout, ending with the report's path
 
 Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking` (the tests do).

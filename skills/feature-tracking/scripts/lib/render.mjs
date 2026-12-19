@@ -15,7 +15,7 @@
 
 import crypto from 'node:crypto';
 
-import { DAY_MS, parseDay, parseTimestamp, readableUtc } from './dates.mjs';
+import { parseTimestamp, readableUtc } from './dates.mjs';
 import { MAX_LISTED } from './records.mjs';
 import { count } from './text.mjs';
 import { MIN_EXPOSURE_DAYS } from './verdict.mjs';
@@ -154,12 +154,12 @@ function rateChart(name, m, k, n) {
   )}, bar ${percent(m.bar)}, ${STATE_TEXT[m.state]}`;
   const tick = xOf(m.bar);
   return (
-    `<svg class="chart" role="img" aria-label="${esc(label)}" viewBox="0 0 ${WIDTH} ${HEIGHT}" width="${WIDTH}" height="${HEIGHT}">` +
+    `<svg class="chart" role="img" aria-label="${esc(label)}" viewBox="0 0 ${esc(WIDTH)} ${esc(HEIGHT)}" width="${esc(WIDTH)}" height="${esc(HEIGHT)}">` +
     `<title>${esc(label)}</title>` +
-    `<line class="track" x1="${PAD}" x2="${WIDTH - PAD}" y1="${MID}" y2="${MID}"/>` +
-    `<line class="range" x1="${xOf(m.interval.low)}" x2="${xOf(m.interval.high)}" y1="${MID}" y2="${MID}"/>` +
-    `<line class="tick" x1="${tick}" x2="${tick}" y1="2" y2="${HEIGHT - 2}"/>` +
-    `<circle class="dot" cx="${xOf(m.rate)}" cy="${MID}" r="4.5"/>` +
+    `<line class="track" x1="${esc(PAD)}" x2="${esc(WIDTH - PAD)}" y1="${esc(MID)}" y2="${esc(MID)}"/>` +
+    `<line class="range" x1="${esc(xOf(m.interval.low))}" x2="${esc(xOf(m.interval.high))}" y1="${esc(MID)}" y2="${esc(MID)}"/>` +
+    `<line class="tick" x1="${esc(tick)}" x2="${esc(tick)}" y1="2" y2="${esc(HEIGHT - 2)}"/>` +
+    `<circle class="dot" cx="${esc(xOf(m.rate))}" cy="${esc(MID)}" r="4.5"/>` +
     `</svg>`
   );
 }
@@ -191,6 +191,7 @@ function completionCell(m, eligible) {
 
 function frequencyCell(m) {
   if (m.state === 'no-data') return cell(empty('no adopters'), m.state);
+  if (m.value === null) return cell(empty('not judged'), m.state);
   const value = `<span><span class="value">${esc(decimal(m.value))}</span> uses per active week</span>`;
   if (m.state === 'not-judged') return cell(`${value}${empty('not judged')}`, m.state);
   return cell(`${value}<span class="bar">${esc(`bar ${decimal(m.bar)} per week, ${STATE_TEXT[m.state]}`)}</span>`, m.state);
@@ -233,7 +234,7 @@ function sample(part) {
 const LEGEND = `<ul class="legend" aria-label="How to read the charts">
 <li>${sample(`<circle class="dot" cx="14" cy="${MID}" r="4.5"/>`)}Dot: the value</li>
 <li>${sample(`<line class="range" x1="5" x2="23" y1="${MID}" y2="${MID}"/>`)}Translucent bar: the 90% range</li>
-<li>${sample(`<line class="tick" x1="14" x2="14" y1="2" y2="${HEIGHT - 2}"/>`)}Black tick: the bar (the tier's, unless the plan sets its own)</li>
+<li>${sample(`<line class="tick" x1="14" x2="14" y1="2" y2="${HEIGHT - 2}"/>`)}Black tick: the bar the measure is judged against</li>
 <li class="meets"><span class="swatch"></span>Clearly meets: the whole range is at or above the bar</li>
 <li class="borderline"><span class="swatch"></span>Borderline: the range straddles the bar (frequency: within 25% of it)</li>
 <li class="misses"><span class="swatch"></span>Clearly misses: the whole range is below the bar</li>
@@ -249,8 +250,7 @@ function recordsText({ records, files, zips }) {
  * A warning when the window is too short for any verdict: exposure runs from a first record to
  * the last, so it is at most one day less than the window's length. Null when a verdict is possible.
  */
-function shortWindowWarning({ from, to }) {
-  const days = (parseDay(to) - parseDay(from)) / DAY_MS + 1;
+function shortWindowWarning({ days }) {
   if (days - 1 >= MIN_EXPOSURE_DAYS) return null;
   return `This window is too short for any verdict: it spans ${count(days, 'day')}, and a feature needs at least ${MIN_EXPOSURE_DAYS} days of exposure. Use a longer --window.`;
 }
@@ -331,6 +331,7 @@ ${conflictItem}
 <li>Records set aside for a newer schema than this analysis reads${versions}: ${esc(newerSchema.records)}</li>
 ${unreadableItem}
 <li>Dev records excluded: ${esc(inputs.devExcluded)}</li>
+<li>${esc(`Counts come first ("7 of 9 · 78%") for a feature with fewer than ${COUNTS_FIRST_BELOW} eligible people, because a percentage of so few people swings widely with each one. A dashed "Leaning" pill marks a verdict that rests on a borderline measure.`)}</li>
 ${unknownItem}
 </ul>`;
 }

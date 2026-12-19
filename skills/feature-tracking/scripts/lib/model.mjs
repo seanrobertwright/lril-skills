@@ -6,8 +6,8 @@
  * - Each record's name is first resolved through the plan's aliases (see `aliases.mjs`), whatever
  *   app version sent it, so every later step sees only current names.
  * - Records with `dev: true` are left out of every count except `inputs.devExcluded`.
- * - The window is the trailing `weeks` ISO weeks ending with the UTC day `untilMs`. Records
- *   outside it are counted in `window.recordsOutside` and left out of everything else.
+ * - The window is the trailing `weeks` ISO weeks ending with the UTC day `untilMs`, `days` long
+ *   (fewer than `weeks * 7` when `untilMs` is not a Sunday). Records outside it are counted in `window.recordsOutside` and left out of everything else.
  * - Active people are the units with any record in the window.
  * - A unit is eligible for a feature from its first record in the window on an app version at or
  *   above the feature's `added` (and, for a retired feature, below its `retired`). Only those
@@ -195,7 +195,13 @@ export function buildModel({ app, plan, inbox, folder, nowMs, weeks, untilMs }) 
   return {
     app,
     generatedAt: isoTimestamp(nowMs),
-    window: { weeks, from: isoDay(fromMs), to: isoDay(toMs - DAY_MS), recordsOutside: live.length - inWindow.length },
+    window: {
+      weeks,
+      from: isoDay(fromMs),
+      to: isoDay(toMs - DAY_MS),
+      days: (toMs - fromMs) / DAY_MS,
+      recordsOutside: live.length - inWindow.length,
+    },
     period: minMs === null ? null : { from: isoTimestamp(minMs), to: isoTimestamp(maxMs) },
     inputs: {
       folder,

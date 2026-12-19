@@ -435,7 +435,7 @@ describe('analyse: success and window checks', { skip: SKIP_WITHOUT_STRIPPING },
         record({ install: 'late', ts: ts('2026-12-01', 0), name: 'search.run' }),
       ]);
       const { model } = analyseJson(home, VERDICT_PLAN, ['--window', '2', '--until', '2026-11-30']);
-      assert.deepEqual(model.window, { weeks: 2, from: '2026-11-23', to: '2026-11-30', recordsOutside: 2 });
+      assert.deepEqual(model.window, { weeks: 2, from: '2026-11-23', to: '2026-11-30', days: 8, recordsOutside: 2 });
       assert.equal(model.people.active, 2);
       assert.equal(feature(model, 'search').measures.adoption.adopters, 1);
       assert.equal(feature(model, 'search').eligible, 2);
@@ -446,7 +446,7 @@ describe('analyse: success and window checks', { skip: SKIP_WITHOUT_STRIPPING },
     withTempDir((home) => {
       writeRunFile(inboxFor(home, APP), 'events.jsonl', [record({ install: 'a', ts: ts('2026-11-30') })]);
       const { model } = analyseJson(home, VERDICT_PLAN, ['--until', '2026-12-18']);
-      assert.deepEqual(model.window, { weeks: 8, from: '2026-10-26', to: '2026-12-18', recordsOutside: 0 });
+      assert.deepEqual(model.window, { weeks: 8, from: '2026-10-26', to: '2026-12-18', days: 54, recordsOutside: 0 });
     });
   });
 });

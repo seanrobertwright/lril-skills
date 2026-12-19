@@ -3,12 +3,15 @@
  * goes through here; no other module calls `new Date(string)` or `Date.parse`.
  *
  * Timestamps are ISO 8601. A timestamp with a zone or offset is converted to UTC; one with no
- * zone is read as UTC, never as process-local time. Years before MIN_YEAR are refused, because
- * `Date.UTC` moves years 0 to 99 into the 1900s and nothing this tool reads predates 1970.
+ * zone is read as UTC, never as process-local time. Anything before 1970-01-01T00:00Z is refused:
+ * nothing this tool reads predates it, and `Date.UTC` would move years 0 to 99 into the 1900s.
+ * A timestamp is judged by its instant, after its offset; a written year before MIN_YEAR - 1
+ * cannot reach the floor with any offset, so it is refused first, before `Date.UTC` sees it.
  */
 
-/** The earliest year a day or timestamp may have. */
+/** The earliest year a day or timestamp may have; the floor is the start of this year, UTC. */
 export const MIN_YEAR = 1970;
+const MIN_MS = Date.UTC(MIN_YEAR, 0, 1);
 
 const TIMESTAMP_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})?$/;
@@ -18,7 +21,7 @@ function daysInMonth(year, month) {
   return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
 }
 
-/** Parse an ISO 8601 timestamp, in MIN_YEAR or later, as UTC. Returns epoch milliseconds, or null for anything else. */
+/** Parse an ISO 8601 timestamp at or after the floor as UTC. Returns epoch milliseconds, or null for anything else. */
 export function parseTimestamp(value) {
   const match = typeof value === 'string' ? TIMESTAMP_RE.exec(value) : null;
   if (!match) return null;
@@ -29,7 +32,7 @@ export function parseTimestamp(value) {
   const hour = Number(h);
   const minute = Number(mi);
   const second = Number(s);
-  if (year < MIN_YEAR) return null;
+  if (year < MIN_YEAR - 1) return null;
   if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
   if (hour > 23 || minute > 59 || second > 59) return null;
   const ms = Number(frac.slice(0, 3).padEnd(3, '0'));
@@ -40,7 +43,8 @@ export function parseTimestamp(value) {
     if (oh > 23 || om > 59) return null;
     offsetMin = sign * (oh * 60 + om);
   }
-  return Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMin * 60_000;
+  const result = Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMin * 60_000;
+  return result < MIN_MS ? null : result;
 }
 
 /** Epoch milliseconds as an ISO 8601 UTC timestamp with milliseconds, such as `2026-12-18T14:03:22.418Z`. */
@@ -66,16 +70,21 @@ export const WEEK_MS = 7 * DAY_MS;
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
- * Parse a calendar date `YYYY-MM-DD`, in MIN_YEAR or later, as the start of that UTC day.
- * Returns epoch milliseconds, or null.
+ * Check a calendar date `YYYY-MM-DD`: `{ ms, problem: null }` with the start of that UTC day, or
+ * `{ ms: null, problem }` where problem is `too-early` (before MIN_YEAR) or `malformed`.
  */
-export function parseDay(value) {
+export function checkDay(value) {
   const match = typeof value === 'string' ? DAY_RE.exec(value) : null;
-  if (!match) return null;
+  if (!match) return { ms: null, problem: 'malformed' };
   const [year, month, day] = match.slice(1).map(Number);
-  if (year < MIN_YEAR) return null;
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null;
-  return Date.UTC(year, month - 1, day);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return { ms: null, problem: 'malformed' };
+  if (year < MIN_YEAR) return { ms: null, problem: 'too-early' };
+  return { ms: Date.UTC(year, month - 1, day), problem: null };
+}
+
+/** Parse a calendar date `YYYY-MM-DD`, in MIN_YEAR or later, as the start of that UTC day. Returns epoch milliseconds, or null. */
+export function parseDay(value) {
+  return checkDay(value).ms;
 }
 
 /** The start (00:00 UTC) of the UTC day holding `ms`. */
