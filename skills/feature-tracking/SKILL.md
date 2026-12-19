@@ -32,7 +32,9 @@ node <this skill's folder>/scripts/analyse.mjs <app id> --plan <plan file>
 Add `--from <folder>` when the user keeps run files somewhere other than the default inbox, such
 as a synced shared-drive folder. The report covers the trailing 8 ISO weeks up to today (UTC);
 `--window <weeks>` (a whole number from 1 to 104) changes the length, and `--until <YYYY-MM-DD>`
-ends the window on another day, such as to re-run an old report. Add `--json` when you need the report model itself: stdout's
+ends the window on another day, such as to re-run an old report. A window shorter than 15 days
+can never give a verdict, since a feature needs 14 days of exposure; the report and the summary
+then say so. Add `--json` when you need the report model itself: stdout's
 first line is then the model as JSON, and the chat summary follows it.
 
 The script:
@@ -41,7 +43,7 @@ The script:
   on the 23 line), because it loads the plan module directly. On an older Node it stops with a
   message naming the version needed
 - checks its arguments first: an empty or unsafe app id, an empty flag value, a `--window` that is
-  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date, a
+  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date in 1970 or later, a
   `--from` folder or `--plan` file that does not exist, or an unknown flag stops the run (exit 2)
   with a message saying what is wrong
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
@@ -67,12 +69,21 @@ The script:
   so one person on two machines counts once
 - leaves out every record with `dev: true`, so the developer's own test clicks never count, and
   every record outside the window
-- reads `ts` as UTC, and groups records into ISO weeks
+- reads `ts` as UTC, and groups records into ISO weeks. A `ts` before 1970 makes the record invalid
 - measures each feature (see [Measures and verdicts](#measures-and-verdicts))
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
-  one row per feature with its tier, eligible people, days of exposure, each measure (counts
-  first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes.
-  A firm verdict's pill is solid; a leaning one is dashed and reads "Leaning …". The page has no
+  a header (app, window, people and installs, distinct records kept and the run files they came
+  from, and that dev builds are excluded), a legend, then one row per feature with its tier,
+  eligible people and days of exposure. Each rate is a small chart on a 0–100% scale: a dot for
+  the value, a translucent bar for its 90% range and a black tick at its bar, coloured green
+  (clearly meets), amber (borderline) or red (clearly misses), with an accessible label and its
+  counts under it, counts first when fewer than 20 people are eligible ("7 of 9 · 78%").
+  Frequency is the median uses per active week, coloured by state, with its bar. A cell reads
+  "not judged" when the measure has no bar (frequency for the occasional tier, or completion
+  without a start and finish) and "no adopters" when nobody used the feature. Completion counts
+  finishes capped at starts and says when more were recorded. The verdict pill comes with its
+  reasons: a firm verdict's pill is solid; a leaning one is dashed, reads "Leaning …" and names
+  the borderline measures it rests on. Data notes follow the table. The page has no
   external assets and no JavaScript, so it opens offline. The data notes say what was read,
   skipped, set aside, de-duplicated and excluded across everything read, whatever its date, and
   list the event names the plan does not declare, with their counts, among the non-dev records
@@ -128,7 +139,7 @@ Verdicts, applied in order:
    back." (retention), "People who find it keep using it, so it may be hard to find."
    (adoption), "Few people use it, and those who do rarely return." (both), "People start it but
    don't finish." (completion) and "Used less often than a <tier> feature should be."
-   (frequency). Leaning when every missed measure is borderline.
+   (frequency, with "an" before "occasional"). Leaning when every missed measure is borderline.
 
 The `--json` model carries, per feature, `tier`, `use`, `eligible`, `exposureDays`, a `measures`
 object (each with its counts, `rate` or `value`, `interval`, `bar`, `state` and `met`) and a

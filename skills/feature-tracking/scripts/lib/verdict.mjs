@@ -11,12 +11,13 @@
  * 1. Not enough data: fewer than 5 eligible people, or under 14 days of exposure.
  * 2. Cut: adoption under half its bar and retention under its bar (no adopters counts as under).
  *    Leaning when the half-bar adoption check or the retention check is borderline.
- * 3. Keep: every judged measure met. Leaning when any judged measure is borderline.
+ * 3. Keep: every judged measure met (its point estimate at or above its bar). Leaning when any judged measure is borderline.
  * 4. Improve: everything else, with a reason per missed measure. Leaning when every missed
  *    measure is borderline.
  */
 
 import { wilson } from './stats.mjs';
+import { count, withArticle } from './text.mjs';
 
 export const TIERS = ['core', 'regular', 'occasional'];
 export const DEFAULT_TIER = 'regular';
@@ -37,13 +38,13 @@ const FREQUENCY_MARGIN = 0.25;
 export const MEASURES = ['adoption', 'retention', 'frequency', 'completion'];
 
 export const REASONS = {
-  keep: 'Meets every bar.',
+  keep: 'Every judged measure is at or above its bar.',
   cut: 'Under half its adoption bar, and under its retention bar.',
   tryButLeave: "People try it but don't come back.",
   hardToFind: 'People who find it keep using it, so it may be hard to find.',
   fewAndRare: 'Few people use it, and those who do rarely return.',
   noFinish: "People start it but don't finish.",
-  lessOften: (tier) => `Used less often than a ${tier} feature should be.`,
+  lessOften: (tier) => `Used less often than ${withArticle(tier)} feature should be.`,
 };
 
 function straddles(interval, bar) {
@@ -72,10 +73,6 @@ export function frequencyMeasure(value, bar) {
   return { value, bar, state, met: value >= bar };
 }
 
-function plural(n, singular, pluralForm) {
-  return `${n} ${n === 1 ? singular : pluralForm}`;
-}
-
 /**
  * The verdict for one feature: `{ kind, leaning, reasons, borderline }`, where `kind` is
  * `not-enough-data`, `cut`, `keep` or `improve` and `borderline` names the measures the
@@ -85,10 +82,10 @@ export function decideVerdict({ tier, eligible, exposureDays, measures }) {
   if (eligible < MIN_ELIGIBLE || exposureDays < MIN_EXPOSURE_DAYS) {
     const reasons = [];
     if (eligible < MIN_ELIGIBLE) {
-      reasons.push(`Only ${plural(eligible, 'eligible person', 'eligible people')}; at least ${MIN_ELIGIBLE} are needed.`);
+      reasons.push(`Only ${count(eligible, 'eligible person', 'eligible people')}; at least ${MIN_ELIGIBLE} are needed.`);
     }
     if (exposureDays < MIN_EXPOSURE_DAYS) {
-      reasons.push(`Only ${plural(exposureDays, 'day', 'days')} of exposure; at least ${MIN_EXPOSURE_DAYS} are needed.`);
+      reasons.push(`Only ${count(exposureDays, 'day')} of exposure; at least ${MIN_EXPOSURE_DAYS} are needed.`);
     }
     return { kind: 'not-enough-data', leaning: false, reasons, borderline: [] };
   }

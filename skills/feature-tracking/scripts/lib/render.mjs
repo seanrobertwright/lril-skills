@@ -1,8 +1,11 @@
 /**
  * The renderer: report model to a self-contained HTML report (no external assets, no
- * JavaScript) and to a short Markdown summary for chat. Each feature row shows its measures,
- * counts first, and a verdict pill (solid when firm, dashed and "Leaning ..." when leaning) with
- * its reasons.
+ * JavaScript) and to a short Markdown summary for chat. The report is an evidence matrix: one row
+ * per feature, each rate drawn as an inline SVG chart on a 0-100% scale (a dot for the value, a
+ * translucent bar for its 90% range, a black tick at its bar, coloured by state) with its counts
+ * under it, frequency as a coloured number against its bar, and a verdict pill (solid when firm,
+ * dashed and "Leaning ..." when leaning) with its reasons. The SVGs are styled only through
+ * classes in the hashed stylesheet, so the CSP needs no inline styles.
  *
  * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
  * the inbox, so every value passes through esc(), every link through safeHref(), and the page
@@ -11,8 +14,10 @@
 
 import crypto from 'node:crypto';
 
-import { readableUtc, parseTimestamp } from './dates.mjs';
+import { DAY_MS, parseDay, parseTimestamp, readableUtc } from './dates.mjs';
 import { MAX_LISTED } from './records.mjs';
+import { count } from './text.mjs';
+import { MIN_EXPOSURE_DAYS } from './verdict.mjs';
 
 export function esc(value) {
   return String(value ?? '')
@@ -44,11 +49,6 @@ export function safeHref(url) {
   return ALLOWED_SCHEMES.has(parsed.protocol) ? parsed.href : null;
 }
 
-/** `n` with its noun, singular or plural. */
-function count(n, singular, plural = `${singular}s`) {
-  return `${n} ${n === 1 ? singular : plural}`;
-}
-
 function percent(rate) {
   return `${Math.round(rate * 100)}%`;
 }
@@ -70,23 +70,35 @@ function periodText(period) {
 }
 
 const STYLE = `
-body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2328; margin: 2rem auto; max-width: 960px; padding: 0 1rem; }
+body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2328; margin: 2rem auto; max-width: 1080px; padding: 0 1rem; }
 h1 { font-size: 1.6rem; margin-bottom: .25rem; }
 h2 { font-size: 1.15rem; margin-top: 2rem; }
 .meta { color: #59636e; margin: .25rem 0; }
+.warning { color: #9a6700; font-weight: 600; margin: .5rem 0; }
 table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
 th, td { text-align: left; vertical-align: top; padding: .5rem .75rem; border-bottom: 1px solid #d1d9e0; }
 th { font-size: .85rem; color: #59636e; font-weight: 600; }
 .id { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 600; }
 .desc { display: block; }
-.events { display: block; color: #59636e; font-size: .85rem; }
+.facts, .events { display: block; color: #59636e; font-size: .85rem; }
 .count { font-variant-numeric: tabular-nums; }
 .empty { color: #59636e; font-style: italic; }
 .measure span { display: block; }
-.range, .bar { color: #59636e; font-size: .85rem; }
-.misses .bar { color: #cf222e; }
-.borderline .bar { color: #9a6700; }
-.meets .bar { color: #1a7f37; }
+.measure .value { display: inline; font-weight: 700; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.measure .count, .bar, .note { color: #59636e; font-size: .85rem; }
+.chart { display: block; width: 150px; height: 22px; }
+.chart .track { stroke: #d1d9e0; stroke-width: 2; }
+.chart .range { stroke-width: 6; stroke-linecap: round; opacity: .4; }
+.chart .tick { stroke: #000; stroke-width: 1.5; }
+.meets .dot { fill: #1a7f37; } .meets .range { stroke: #1a7f37; } .meets .value { color: #1a7f37; }
+.borderline .dot { fill: #9a6700; } .borderline .range { stroke: #9a6700; } .borderline .value { color: #9a6700; }
+.misses .dot { fill: #cf222e; } .misses .range { stroke: #cf222e; } .misses .value { color: #cf222e; }
+.sample .dot { fill: #59636e; } .sample .range { stroke: #59636e; }
+.legend { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; list-style: none; padding: 0; margin: 1rem 0 0; color: #59636e; font-size: .85rem; align-items: center; }
+.legend li { display: flex; align-items: center; gap: .4rem; }
+.legend svg { width: 28px; height: 22px; }
+.swatch { display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; }
+.meets .swatch { background: #1a7f37; } .borderline .swatch { background: #9a6700; } .misses .swatch { background: #cf222e; }
 .pill { display: inline-block; padding: .1rem .6rem; border: 2px solid; border-radius: 999px; font-size: .85rem; font-weight: 600; color: #fff; white-space: nowrap; }
 .pill.keep { background: #1a7f37; border-color: #1a7f37; }
 .pill.improve { background: #9a6700; border-color: #9a6700; }
@@ -97,7 +109,7 @@ th { font-size: .85rem; color: #59636e; font-weight: 600; }
 .pill.leaning.improve { color: #9a6700; }
 .pill.leaning.cut { color: #cf222e; }
 .reason { display: block; margin-top: .25rem; }
-.note { display: block; color: #59636e; font-size: .85rem; }
+.note { display: block; }
 `;
 
 const VERDICT_LABELS = { keep: 'Keep', improve: 'Improve', cut: 'Cut', 'not-enough-data': 'Not enough data' };
@@ -108,33 +120,80 @@ function verdictLabel({ kind, leaning }) {
   return leaning ? `Leaning ${label.toLowerCase()}` : label;
 }
 
-const STATE_TEXT = { meets: 'meets its bar', borderline: 'borderline', misses: 'misses its bar' };
+const STATE_TEXT = { meets: 'clearly meets', borderline: 'borderline', misses: 'clearly misses' };
+
+/** Under this many eligible people a rate shows its counts first, then its percentage. */
+export const COUNTS_FIRST_BELOW = 20;
 
 /** A frequency to at most one decimal place. */
 function decimal(value) {
   return String(Math.round(value * 10) / 10);
 }
 
-/** The lines of one rate cell: counts first, then the 90% range, the bar and the state. */
-function rateLines(m, k, n, noData) {
-  if (m.state === 'not-judged') return [['empty', 'not judged']];
-  if (m.state === 'no-data') return [['empty', noData]];
-  return [
-    ['count', `${k} of ${n} (${percent(m.rate)})`],
-    ['range', `90% range ${percent(m.interval.low)}–${percent(m.interval.high)}`],
-    ['bar', `bar ${percent(m.bar)}, ${STATE_TEXT[m.state]}`],
-  ];
+/** Chart geometry, in SVG user units: the 0-100% scale runs from PAD to WIDTH - PAD. */
+const WIDTH = 150;
+const HEIGHT = 22;
+const PAD = 6;
+const MID = HEIGHT / 2;
+
+/** A rate (0..1) as an x position on the chart, to two decimals. */
+function xOf(rate) {
+  return Math.round((PAD + rate * (WIDTH - 2 * PAD)) * 100) / 100;
 }
 
-function frequencyLines(m) {
-  if (m.state === 'no-data') return [['empty', 'no adopters']];
-  const value = ['count', `${decimal(m.value)} uses per active week`];
-  if (m.state === 'not-judged') return [value, ['empty', 'not judged']];
-  return [value, ['bar', `bar ${decimal(m.bar)}, ${STATE_TEXT[m.state]}`]];
+/**
+ * The inline SVG for one judged rate: a grey track, the translucent 90% range, a black tick at the
+ * bar and a dot at the value. Colour comes from the state class on the enclosing cell.
+ */
+function rateChart(name, m, k, n) {
+  const label = `${name}: ${percent(m.rate)} (${k} of ${n}), 90% range ${percent(m.interval.low)} to ${percent(
+    m.interval.high,
+  )}, bar ${percent(m.bar)}, ${STATE_TEXT[m.state]}`;
+  const tick = xOf(m.bar);
+  return (
+    `<svg class="chart" role="img" aria-label="${esc(label)}" viewBox="0 0 ${WIDTH} ${HEIGHT}" width="${WIDTH}" height="${HEIGHT}">` +
+    `<title>${esc(label)}</title>` +
+    `<line class="track" x1="${PAD}" x2="${WIDTH - PAD}" y1="${MID}" y2="${MID}"/>` +
+    `<line class="range" x1="${xOf(m.interval.low)}" x2="${xOf(m.interval.high)}" y1="${MID}" y2="${MID}"/>` +
+    `<line class="tick" x1="${tick}" x2="${tick}" y1="2" y2="${HEIGHT - 2}"/>` +
+    `<circle class="dot" cx="${xOf(m.rate)}" cy="${MID}" r="4.5"/>` +
+    `</svg>`
+  );
 }
 
-function cell(lines, state) {
-  const body = lines.map(([cls, text]) => `<span class="${cls}">${esc(text)}</span>`).join('');
+/** A rate's counts line: `7 of 9 · 78%` under COUNTS_FIRST_BELOW eligible people, `78% · 7 of 9` from there. */
+function countsText(k, n, rate, eligible) {
+  return eligible < COUNTS_FIRST_BELOW ? `${k} of ${n} · ${percent(rate)}` : `${percent(rate)} · ${k} of ${n}`;
+}
+
+const empty = (text) => `<span class="empty">${esc(text)}</span>`;
+
+/** One rate cell: the chart and its counts, or why it has none. */
+function rateCell(name, m, k, n, eligible, noData, extra = '') {
+  if (m.state === 'not-judged') return cell(empty('not judged'), m.state);
+  if (m.state === 'no-data') return cell(empty(noData), m.state);
+  return cell(`${rateChart(name, m, k, n)}<span class="count">${esc(countsText(k, n, m.rate, eligible))}</span>${extra}`, m.state);
+}
+
+/** Completion counts finishes capped at starts; when more finishes were recorded, say so. */
+function completionCell(m, eligible) {
+  if (m.starts === null) return rateCell('Completion', m, 0, 0, eligible, 'no starts');
+  const counted = Math.min(m.finishes, m.starts);
+  const extra =
+    m.finishes > counted
+      ? `<span class="note">${esc(`${count(m.finishes, 'finish', 'finishes')} recorded; counted as ${counted}, the number of starts`)}</span>`
+      : '';
+  return rateCell('Completion', m, counted, m.starts, eligible, 'no starts', extra);
+}
+
+function frequencyCell(m) {
+  if (m.state === 'no-data') return cell(empty('no adopters'), m.state);
+  const value = `<span><span class="value">${esc(decimal(m.value))}</span> uses per active week</span>`;
+  if (m.state === 'not-judged') return cell(`${value}${empty('not judged')}`, m.state);
+  return cell(`${value}<span class="bar">${esc(`bar ${decimal(m.bar)} per week, ${STATE_TEXT[m.state]}`)}</span>`, m.state);
+}
+
+function cell(body, state) {
   return `<td class="measure ${esc(state)}">${body}</td>`;
 }
 
@@ -142,23 +201,55 @@ function verdictCell({ verdict }) {
   const style = verdict.leaning ? 'leaning' : 'firm';
   const pill = `<span class="pill ${esc(verdict.kind)} ${style}">${esc(verdictLabel(verdict))}</span>`;
   const reasons = verdict.reasons.map((r) => `<span class="reason">${esc(r)}</span>`).join('');
-  const borderline =
-    verdict.borderline.length > 0 ? `<span class="note">Borderline: ${esc(verdict.borderline.join(', '))}</span>` : '';
+  const borderline = verdict.leaning
+    ? `<span class="note">${esc(`Leaning because borderline: ${verdict.borderline.join(', ')}`)}</span>`
+    : '';
   return `<td>${pill}${reasons}${borderline}</td>`;
 }
 
 function featureRow(f) {
   const { adoption, retention, frequency, completion } = f.measures;
+  const facts = `${f.tier} tier · ${count(f.eligible, 'person', 'people')} eligible · ${count(f.exposureDays, 'day')} of exposure · added in ${f.added}`;
   return `<tr>
-<td><span class="id">${esc(f.id)}</span><span class="desc">${esc(f.description)}</span><span class="events">${esc(
-    `${f.tier} tier. ${count(f.eligible, 'person', 'people')} eligible, ${count(f.exposureDays, 'day')} of exposure. Added in ${f.added}.`,
-  )} Events: ${f.events.map(esc).join(', ')}</span></td>
-${cell(rateLines(adoption, adoption.adopters, adoption.eligible, 'no eligible people'), adoption.state)}
-${cell(rateLines(retention, retention.retained, retention.adopters, 'no adopters'), retention.state)}
-${cell(frequencyLines(frequency), frequency.state)}
-${cell(rateLines(completion, completion.finishes, completion.starts, 'no starts'), completion.state)}
+<td><span class="id">${esc(f.id)}</span><span class="desc">${esc(f.description)}</span><span class="facts">${esc(facts)}</span><span class="events">Events: ${f.events
+    .map(esc)
+    .join(', ')}</span></td>
+${rateCell('Adoption', adoption, adoption.adopters, adoption.eligible, f.eligible, 'no eligible people')}
+${rateCell('Retention', retention, retention.retained, retention.adopters, f.eligible, 'no adopters')}
+${frequencyCell(frequency)}
+${completionCell(completion, f.eligible)}
 ${verdictCell(f)}
 </tr>`;
+}
+
+/** A legend sample: a small SVG holding one chart part, hidden from assistive tech. */
+function sample(part) {
+  return `<svg class="sample" aria-hidden="true" viewBox="0 0 28 ${HEIGHT}" width="28" height="${HEIGHT}">${part}</svg>`;
+}
+
+const LEGEND = `<ul class="legend" aria-label="How to read the charts">
+<li>${sample(`<circle class="dot" cx="14" cy="${MID}" r="4.5"/>`)}Dot: the value</li>
+<li>${sample(`<line class="range" x1="5" x2="23" y1="${MID}" y2="${MID}"/>`)}Translucent bar: the 90% range</li>
+<li>${sample(`<line class="tick" x1="14" x2="14" y1="2" y2="${HEIGHT - 2}"/>`)}Black tick: the bar (the tier's, unless the plan sets its own)</li>
+<li class="meets"><span class="swatch"></span>Clearly meets: the whole range is at or above the bar</li>
+<li class="borderline"><span class="swatch"></span>Borderline: the range straddles the bar (frequency: within 25% of it)</li>
+<li class="misses"><span class="swatch"></span>Clearly misses: the whole range is below the bar</li>
+</ul>`;
+
+/** What was kept and from where, such as `412 distinct records kept from 3 run files`. */
+function recordsText({ records, files, zips }) {
+  const inZips = zips > 0 ? `, counting those inside ${count(zips, 'zip export')}` : '';
+  return `${count(records, 'distinct record')} kept from ${count(files, 'run file')}${inZips}`;
+}
+
+/**
+ * A warning when the window is too short for any verdict: exposure runs from a first record to
+ * the last, so it is at most one day less than the window's length. Null when a verdict is possible.
+ */
+function shortWindowWarning({ from, to }) {
+  const days = (parseDay(to) - parseDay(from)) / DAY_MS + 1;
+  if (days - 1 >= MIN_EXPOSURE_DAYS) return null;
+  return `This window is too short for any verdict: it spans ${count(days, 'day')}, and a feature needs at least ${MIN_EXPOSURE_DAYS} days of exposure. Use a longer --window.`;
 }
 
 /** A `<ul>` of `items` (already HTML, already capped), with a closing "and N more" when cut short. */
@@ -220,6 +311,7 @@ export function renderHtml(model) {
   const notesHref = safeHref('#data-notes');
   const { inputs, people } = model;
   const rows = model.features.map(featureRow).join('\n');
+  const warning = shortWindowWarning(model.window);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -234,11 +326,12 @@ export function renderHtml(model) {
 <header>
 <h1>Feature tracking: ${esc(model.app)}</h1>
 <p class="meta">Window: ${esc(windowText(model.window))}. Records from ${esc(periodText(model.period))}. Generated ${esc(readableUtc(parseTimestamp(model.generatedAt)))}.</p>
-<p class="meta">${esc(count(people.active, 'person', 'people'))} active on ${esc(count(people.installs, 'install'))}. ${esc(count(inputs.records, 'record'))} read from ${esc(count(inputs.files, 'file'))}. Dev builds are excluded. <a href="${esc(notesHref)}">Data notes</a></p>
-</header>
+<p class="meta">${esc(count(people.active, 'person', 'people'))} active on ${esc(count(people.installs, 'install'))}. ${esc(recordsText(inputs))}. Dev builds are excluded. <a href="${esc(notesHref)}">Data notes</a></p>
+${warning === null ? '' : `<p class="warning">${esc(warning)}</p>\n`}</header>
 <main>
 <h2>Features</h2>
 <p class="meta">A person is eligible for a feature from their first record on a version at or above the one that added it, and is counted by their user label when the app sets one, and by install otherwise. Adoption is eligible people who used the feature. Retention is adopters who used it again in a later week. Frequency is the median uses per active week among adopters. Completion is finishes out of starts. Each rate shows its 90% range; a measure is borderline when that range straddles its bar, or for frequency when it is within 25% of its bar. A verdict resting on a borderline measure is leaning.</p>
+${LEGEND}
 <table>
 <thead><tr><th scope="col">Feature</th><th scope="col">Adoption</th><th scope="col">Retention</th><th scope="col">Frequency</th><th scope="col">Completion</th><th scope="col">Verdict</th></tr></thead>
 <tbody>
@@ -262,11 +355,11 @@ export function renderMarkdown(model, htmlPath) {
   const { inputs, people } = model;
   const lines = [`# Feature tracking: ${model.app}`, ''];
   if (people.active === 0) {
-    lines.push(`No active people in ${count(inputs.records, 'record')} from ${count(inputs.files, 'file')}. Dev builds are excluded.`);
+    lines.push(`No active people in ${recordsText(inputs)}. Dev builds are excluded.`);
   } else {
     lines.push(
       `${count(people.active, 'person', 'people')} active on ${count(people.installs, 'install')}, ` +
-        `${count(inputs.records, 'record')} from ${count(inputs.files, 'file')}. Dev builds are excluded.`,
+        `${recordsText(inputs)}. Dev builds are excluded.`,
     );
     lines.push(
       '',
@@ -275,6 +368,8 @@ export function renderMarkdown(model, htmlPath) {
       ),
     );
   }
+  const warning = shortWindowWarning(model.window);
+  if (warning !== null) lines.push('', warning);
   if (inputs.skippedLines > 0) lines.push('', `${count(inputs.skippedLines, 'line')} skipped as unparsable or not valid records.`);
   lines.push('', `Report: ${htmlPath}`);
   return lines.join('\n');

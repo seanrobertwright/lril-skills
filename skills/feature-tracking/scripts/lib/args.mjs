@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { parseDay } from './dates.mjs';
+import { MIN_YEAR, parseDay } from './dates.mjs';
 
 export const USAGE =
   'usage: node analyse.mjs <app id> --plan <plan file> [--from <folder>] [--window <weeks>] [--until <YYYY-MM-DD>] [--json]';
@@ -39,6 +39,10 @@ function parseWeeks(value) {
 
 function parseUntil(value) {
   const ms = parseDay(value);
+  const year = /^(\d{4})-\d{2}-\d{2}$/.exec(value)?.[1];
+  if (ms === null && year !== undefined && Number(year) < MIN_YEAR) {
+    throw new InputError(`--until must be in ${MIN_YEAR} or later, not "${value}"\n${USAGE}`);
+  }
   if (ms === null) throw new InputError(`--until must be a date like 2026-12-18, not "${value}"\n${USAGE}`);
   return ms;
 }
