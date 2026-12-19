@@ -17,32 +17,57 @@ const FIXTURE = fileURLToPath(
   new URL('./fixtures/events-2026-12-18-8d41c0de-5b7a-4c1e-9f00-2a6b3c4d5e6f.jsonl', import.meta.url),
 );
 
-function analyse(home) {
-  const result = runAnalyse([APP, '--plan', FIXTURE_PLAN, '--json'], { home });
+/** Run analyse with its report window pinned to end on `until`, so the result never depends on today. */
+function analyse(home, until) {
+  const result = runAnalyse([APP, '--plan', FIXTURE_PLAN, '--json', '--until', until], { home });
   assert.equal(result.status, 0, result.stderr);
-  return splitJsonOutput(result.stdout).model;
+  const model = splitJsonOutput(result.stdout).model;
+  assert.equal(model.window.to, until);
+  assert.equal(model.window.recordsOutside, 0, 'every record falls inside the pinned window');
+  return model;
 }
 
+/** A feature's adoption counts, without the interval and bar the verdict rules add. */
 function adoption(model, id) {
-  return model.features.find((f) => f.id === id).adoption;
+  const { adopters, eligible, rate } = model.features.find((f) => f.id === id).measures.adoption;
+  return { adopters, eligible, rate };
 }
+
+/** What ingestion read, and every way it could have dropped or doubted a record. */
+function readCounts(model) {
+  const { inputs } = model;
+  return {
+    records: inputs.records,
+    skippedLines: inputs.skippedLines,
+    duplicates: inputs.duplicates,
+    conflicts: inputs.conflicts.count,
+    unreadable: inputs.unreadable.count,
+    newerSchema: inputs.newerSchema.records,
+    devExcluded: inputs.devExcluded,
+  };
+}
+
+const NOTHING_DROPPED = { skippedLines: 0, duplicates: 0, conflicts: 0, unreadable: 0, newerSchema: 0, devExcluded: 0 };
 
 describe('analyse reads what the logger writes', () => {
   it('reads every record of the shared run-file fixture', () => {
     withTempDir((home) => {
       copyFileSync(FIXTURE, join(inboxFor(home, APP), basename(FIXTURE)));
 
-      const model = analyse(home);
+      const model = analyse(home, '2026-12-18');
 
-      assert.deepEqual(
-        { files: model.inputs.files, records: model.inputs.records, skippedLines: model.inputs.skippedLines, devExcluded: model.inputs.devExcluded },
-        { files: 1, records: 4, skippedLines: 0, devExcluded: 0 },
-      );
+      assert.equal(model.inputs.files, 1);
+      assert.deepEqual(readCounts(model), { records: 4, ...NOTHING_DROPPED });
       assert.deepEqual(model.period, { from: '2026-12-18T14:03:20.001Z', to: '2026-12-18T14:05:00.000Z' });
       // One install; its first two records carry no user label and its last two carry `sam`.
       assert.deepEqual(model.people, { active: 2, installs: 1 });
       assert.deepEqual(adoption(model, 'export'), { adopters: 2, eligible: 2, rate: 1 });
       assert.deepEqual(adoption(model, 'search'), { adopters: 0, eligible: 2, rate: 0 });
+      // Events the plan does not declare are read and listed, not dropped.
+      assert.deepEqual(model.unknownEvents, [
+        { name: 'app.opened', count: 1 },
+        { name: 'nobody.declared-this', count: 1 },
+      ]);
     });
   });
 
@@ -63,15 +88,15 @@ describe('analyse reads what the logger writes', () => {
       tracker.track('nobody.declared-this');
       writer.close();
 
-      const model = analyse(home);
+      const model = analyse(home, '2026-12-01');
 
       assert.ok(model.inputs.files >= 2, 'the size cap split the run into parts');
-      assert.equal(model.inputs.records, 4);
-      assert.equal(model.inputs.skippedLines, 0);
+      assert.deepEqual(readCounts(model), { records: 4, ...NOTHING_DROPPED });
       assert.deepEqual(model.people, { active: 1, installs: 1 });
       assert.deepEqual(adoption(model, 'export'), { adopters: 1, eligible: 1, rate: 1 });
       assert.deepEqual(adoption(model, 'search'), { adopters: 1, eligible: 1, rate: 1 });
       assert.deepEqual(adoption(model, 'share'), { adopters: 0, eligible: 1, rate: 0 });
+      assert.deepEqual(model.unknownEvents, [{ name: 'nobody.declared-this', count: 1 }]);
     });
   });
 });

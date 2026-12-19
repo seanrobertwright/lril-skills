@@ -8,7 +8,8 @@
  *
  * Renderers get two IPC channels only: `session` and `append`. Every message on them must come
  * from a sender `isTrustedSender` accepts; any other is refused (and, for `append`, reported to
- * `onError`). Every record is parsed as a v1 record; anything else is refused and reported.
+ * `onError`). Every record is parsed as a v1 record within `RECORD_LIMITS`; anything else,
+ * including a declared event's record that is over a size limit, is refused and reported.
  * Undeclared event names are kept. The main process trusts only the record's `ts`, `name`,
  * `props` and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own
  * session, and the writer stamps `seq`, so a renderer cannot pose as another run or mark its

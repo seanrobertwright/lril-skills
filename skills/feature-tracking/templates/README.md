@@ -37,10 +37,12 @@ prefix. Give origins only: an argument with a path other than `/`, a query, a ha
 throws. Pages loaded from `file:` have no origin to compare, so serve them from a custom
 protocol or write your own check.
 
-Every record must parse as a v1 record within `RECORD_LIMITS` from `core/track.ts`: a `name` of
-at most 200 characters, at most 32 props, prop keys of at most 64 characters, string prop values
-of at most 256 characters, and a `user` label of at most 128 characters. A record over a limit
-is refused and reported to `onError`. The main process keeps only a record's `ts`, `name`,
+Every record must parse as a v1 record within the size limits in `RECORD_LIMITS`, exported
+from `core/track.ts`: the longest `name`, the most props, the longest prop key, the longest
+string prop value and the longest `user` label. The type checks cannot see lengths, so a record
+for a declared event, sent from type-checked code, is refused too when it is over a limit. A
+refused record is not written. The only sign of it is a call to `onError` in the main process,
+so pass an `onError` that logs where you will see it. The main process keeps only a record's `ts`, `name`,
 `props` and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own
 session, and the writer stamps `seq`.
 

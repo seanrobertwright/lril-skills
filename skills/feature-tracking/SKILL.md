@@ -1,6 +1,6 @@
 ---
 name: feature-tracking
-description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption (people who used it out of everyone active), plus a short summary in chat. Use when the user types /feature-tracking analyse, or asks which features get used, how many people use a feature, or for a feature usage report.
+description: Measure which features of a desktop app (Tauri or Electron) the developer's group of people actually use. The analyse mode reads the JSONL run files people exported from the app, plus the app's TypeScript tracking plan, and writes a self-contained HTML report with each feature's adoption, retention, frequency and completion, and a keep, improve, cut or not-enough-data verdict that says when it is only leaning, plus a short summary in chat. Use when the user types /feature-tracking analyse, or asks which features get used, whether to keep or cut a feature, or for a feature usage report.
 ---
 
 # Feature Tracking
@@ -30,7 +30,9 @@ node <this skill's folder>/scripts/analyse.mjs <app id> --plan <plan file>
 ```
 
 Add `--from <folder>` when the user keeps run files somewhere other than the default inbox, such
-as a synced shared-drive folder. Add `--json` when you need the report model itself: stdout's
+as a synced shared-drive folder. The report covers the trailing 8 ISO weeks up to today (UTC);
+`--window <weeks>` (a whole number from 1 to 104) changes the length, and `--until <YYYY-MM-DD>`
+ends the window on another day, such as to re-run an old report. Add `--json` when you need the report model itself: stdout's
 first line is then the model as JSON, and the chat summary follows it.
 
 The script:
@@ -38,33 +40,99 @@ The script:
 - needs a Node.js with TypeScript type stripping on by default (22.18 or newer, or 23.6 or newer
   on the 23 line), because it loads the plan module directly. On an older Node it stops with a
   message naming the version needed
-- checks its arguments first: an empty or unsafe app id, an empty flag value, a `--from` folder or
-  `--plan` file that does not exist, or an unknown flag stops the run (exit 2) with a message
-  saying what is wrong
+- checks its arguments first: an empty or unsafe app id, an empty flag value, a `--window` that is
+  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date, a
+  `--from` folder or `--plan` file that does not exist, or an unknown flag stops the run (exit 2)
+  with a message saying what is wrong
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
-  `1.2.3`, and at least one event, and no feature or event id may contain a dot. A malformed plan
-  stops the run (exit 2) with every problem listed
-- reads every `.jsonl` file directly in the inbox, `~/.feature-tracking/<app id>/inbox/` by
-  default. Each line is one v1 record. A line that is not a valid v1 record is skipped and counted
+  `1.2.3`, and at least one event, and no feature or event id may contain a dot. The optional
+  `success` object is checked too (see [Tracking plan](#tracking-plan)). A malformed plan stops
+  the run (exit 2) with every problem listed
+- reads every `.jsonl` file and every `.zip` export at any depth under the inbox,
+  `~/.feature-tracking/<app id>/inbox/` by default, so exports can be dropped in as they arrive.
+  Each line is one record. A zip it cannot read, or one that would unpack past the size limits
+  (256 MiB per entry, 512 MiB per zip, and 512 MiB from all zips in one run), any file in the
+  inbox larger than 256 MiB, or a subfolder it cannot open is named in the data notes, none of
+  its records are used, and the rest is read
+- skips and counts a line that does not parse or is not a valid v1 record, such as a half-written
+  last line after a crash
+- keeps one record per (`install`, `run`, `seq`), the first read, so the same export dropped twice
+  or a run sent mid-way and again later counts once. A record with that key but other content is
+  a conflict, counted and listed in the data notes. A record whose `v` is newer than 1 is set
+  aside and counted once however many times the same line is read, and none of its other fields
+  are used
 - takes each record's feature from the part of `name` before its first dot
-  (`export.finished` belongs to `export`) and counts it as a use when the rest is one of that
-  feature's declared events
+  (`export.finished` belongs to `export`)
 - counts people by the record's `user` label when the app sets one, and by `install` otherwise,
   so one person on two machines counts once
-- leaves out every record with `dev: true`, so the developer's own test clicks never count
-- reads `ts` as UTC
+- leaves out every record with `dev: true`, so the developer's own test clicks never count, and
+  every record outside the window
+- reads `ts` as UTC, and groups records into ISO weeks
+- measures each feature (see [Measures and verdicts](#measures-and-verdicts))
 - writes the report to `~/.feature-tracking/<app id>/reports/feature-tracking-<UTC time>.html`:
-  one row per feature with its adoption, the people who used it out of everyone active, and data
-  notes saying what was read and what was skipped. The page has no external assets and no
-  JavaScript, so it opens offline
+  one row per feature with its tier, eligible people, days of exposure, each measure (counts
+  first, then its 90% range, bar and state) and a verdict pill with its reasons, then data notes.
+  A firm verdict's pill is solid; a leaning one is dashed and reads "Leaning …". The page has no
+  external assets and no JavaScript, so it opens offline. The data notes say what was read,
+  skipped, set aside, de-duplicated and excluded across everything read, whatever its date, and
+  list the event names the plan does not declare, with their counts, among the non-dev records
+  in the window
 - prints a short Markdown summary to stdout, ending with the report's path
 
 Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking` (the tests do).
 
 ### 3. Pass on the summary
 
-Give the user the summary as printed, and the report path so they can open it. If the run
+Give the user the summary as printed, and the report path so they can open it. Say which
+verdicts are only leaning, and never present a leaning verdict or "not enough data" as settled. If the run
 stopped with exit 2, pass on its message as it is and say what to fix. Never guess numbers.
+
+## Measures and verdicts
+
+A person is **eligible** for a feature from their first record in the window on an app version at
+or above the feature's `added` (compared by the leading `major.minor.patch`). Only those
+qualifying records count toward the feature, so people still on older versions are not counted
+as non-adopters. A feature's **exposure** is the whole days from its first qualifying record to
+the last record in the window.
+
+A **use** is a qualifying record naming one of the feature's `success.use` events, or any of its
+events when `use` is omitted.
+
+- **Adoption:** eligible people with a use.
+- **Retention:** adopters with uses in two or more ISO weeks.
+- **Frequency:** the median, over adopters, of uses per ISO week in which they were active.
+- **Completion:** `success.finish` events out of `success.start` events (finishes capped at
+  starts), only when both are named.
+
+Bars come from the tier in `success.expect`, and any one can be overridden per feature:
+
+| Tier | Adoption | Retention | Frequency (uses per active week) |
+|---|---|---|---|
+| core | 70% | 60% | 3 |
+| regular (default) | 40% | 40% | 1 |
+| occasional | 20% | 25% | not judged |
+
+Completion's bar is 70% for every tier. Each rate gets a 90% Wilson interval. A measure
+**meets** its bar when the whole interval is at or above it, **misses** when the whole interval
+is below, and is **borderline** when the interval straddles it. Frequency is borderline within
+25% either side of its bar.
+
+Verdicts, applied in order:
+
+1. **Not enough data:** fewer than 5 eligible people, or under 14 days of exposure.
+2. **Cut:** adoption under half its bar and retention under its bar (a feature nobody adopted
+   counts as under). Leaning when the half-bar adoption check or the retention check is
+   borderline.
+3. **Keep:** every judged measure at or above its bar. Leaning when any of them is borderline.
+4. **Improve:** everything else, with a reason for each miss: "People try it but don't come
+   back." (retention), "People who find it keep using it, so it may be hard to find."
+   (adoption), "Few people use it, and those who do rarely return." (both), "People start it but
+   don't finish." (completion) and "Used less often than a <tier> feature should be."
+   (frequency). Leaning when every missed measure is borderline.
+
+The `--json` model carries, per feature, `tier`, `use`, `eligible`, `exposureDays`, a `measures`
+object (each with its counts, `rate` or `value`, `interval`, `bar`, `state` and `met`) and a
+`verdict` with `kind`, `leaning`, `reasons` and the `borderline` measures it rests on.
 
 ## Record format (v1)
 
@@ -86,6 +154,7 @@ export const plan = {
   export: {
     description: 'Export the current document to a file',
     added: '0.4.0',
+    success: { expect: 'regular', use: ['started'], start: 'started', finish: 'finished' },
     events: {
       started: { props: { format: ['pdf', 'csv'] } },
       finished: { props: { format: ['pdf', 'csv'], ms: 'number' } },
@@ -93,6 +162,17 @@ export const plan = {
   },
 } as const;
 ```
+
+`success` is optional. Its keys:
+
+- `expect`: the tier, `core`, `regular` or `occasional` (default `regular`)
+- `use`: the event ids that count as a use (default: all of the feature's events)
+- `start` and `finish`: event ids, given together, to measure completion
+- `adoption`, `retention`, `completion`: bar overrides, numbers above 0 and at most 1
+- `frequency`: a bar override in uses per active week, a number above 0
+
+An unknown tier or key, a `use`, `start` or `finish` naming an undeclared event, `start` without
+`finish`, a `completion` bar without both, or an out-of-range bar fails plan validation.
 
 ## Logger templates
 
