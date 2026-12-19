@@ -10,7 +10,9 @@
  * - Each record is one write of one line to a file opened in append mode, so a crash costs at
  *   most the last half-written line.
  * - `currentFile()` is the part being written. Every other run file in the folder is finished.
- * - `markSent` moves a finished file into `sent/`. Nothing is ever deleted.
+ * - `markSent` moves a finished file into `sent/`. It looks the batch up by `id` among the files
+ *   `finished()` lists and never uses the batch's `file` path, so it can move only a finished run
+ *   file in the log folder. Nothing is ever deleted.
  * - `export()` zips every run file, in the folder and in `sent/`, including the current one so far.
  */
 

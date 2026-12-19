@@ -9,7 +9,7 @@ package to install.
 | `core/clock.ts` | any process | the one date helper: UTC timestamps and dates |
 | `electron/writer.ts` | main | the only writer: run files, size-cap parts, `currentFile`, `finished`, `markSent`, `export` |
 | `electron/zip.ts` | main | the export zip, built on Node's zlib |
-| `electron/main.ts` | main | `setupTrackingMain({ app, ipcMain })`: session, install id, writer, IPC handlers |
+| `electron/main.ts` | main | `setupTrackingMain({ app, ipcMain, isTrustedSender })`: session, install id, writer, IPC handlers |
 | `electron/preload.ts` | preload | `exposeTracking({ contextBridge, ipcRenderer })`: exposes `window.featureTracking` |
 | `electron/renderer.ts` | renderer | `startRendererTracking({ enabled })`: a tracker whose `Sink` sends records over IPC |
 | `electron/channels.ts` | main, preload | the IPC channel names |
@@ -20,6 +20,19 @@ arguments instead of importing `electron`, so they run and are tested in plain N
 The templates import each other with `.ts` extensions. The app's `tsconfig.json` needs
 `allowImportingTsExtensions` (with `noEmit`, as bundler setups such as Vite use) or
 `rewriteRelativeImportExtensions` (when `tsc` emits the JavaScript).
+
+## IPC and trust
+
+Renderers reach the writer through two IPC channels only: the run's session and `append`. The
+main process refuses a message on either unless the app's `isTrustedSender(event)` accepts its
+sender, for example by checking `event.senderFrame.url` against the app's own origin. Every
+record must also parse as a v1 record and carry this run's install and run ids.
+
+Listing, moving and exporting run files are not on IPC. The "Export usage data" menu item and
+any later uploader run in the main process and call the `writer` that `setupTrackingMain`
+returns. `markSent` accepts only a batch id the writer itself lists in `finished()`, and moves
+that file from the log folder into `sent/`; the batch's `file` field is never used to find the
+file.
 
 ## Template version header
 

@@ -10,6 +10,7 @@ import { startRendererTracking } from '../templates/electron/renderer.ts';
 import { isV1Record } from './v1-format.mjs';
 import { readZip } from './zip-reader.mjs';
 
+const TRUSTED_URL = 'app://main/index.html';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 let root;
@@ -24,11 +25,11 @@ afterEach(() => {
  * Stand-ins for Electron's `app`, `ipcMain`, `ipcRenderer` and `contextBridge`. Values crossing
  * the fake IPC are structured-cloned, as Electron does.
  */
-function fakeElectron({ isPackaged = true } = {}) {
+function fakeElectron({ isPackaged = true, frameUrl = TRUSTED_URL } = {}) {
   const handlers = new Map();
   const listeners = new Map();
   const appListeners = new Map();
-  const event = { sender: {} };
+  const event = { sender: {}, senderFrame: { url: frameUrl } };
   const ipcMain = {
     handle: (channel, fn) => handlers.set(channel, fn),
     on: (channel, fn) => listeners.set(channel, fn),
@@ -46,7 +47,12 @@ function fakeElectron({ isPackaged = true } = {}) {
     on: (name, fn) => appListeners.set(name, fn),
     emit: (name) => appListeners.get(name)?.(),
   };
-  return { app, ipcMain, ipcRenderer, contextBridge, world };
+  return { app, ipcMain, ipcRenderer, contextBridge, world, handlers, listeners };
+}
+
+/** The app's own check: only frames loaded from the app's bundled pages are trusted. */
+function isTrustedSender(event) {
+  return typeof event?.senderFrame?.url === 'string' && event.senderFrame.url.startsWith('app://main/');
 }
 
 function launch(options = {}) {
@@ -55,6 +61,7 @@ function launch(options = {}) {
   const main = setupTrackingMain({
     app: electron.app,
     ipcMain: electron.ipcMain,
+    isTrustedSender,
     os: 'windows 11',
     now: () => Date.UTC(2026, 11, 18, 9, 0, 0, 0),
     onError: (error) => errors.push(error.message),
@@ -152,30 +159,73 @@ describe('the IPC boundary', () => {
     assert.equal(main.session.run, good.run);
   });
 
-  it('passes finished, markSent and export through to the writer', async () => {
+  it('refuses the session to a frame the app does not trust', async () => {
+    const { bridge, main } = launch({ frameUrl: 'https://evil.example/' });
+    await assert.rejects(bridge.session(), /untrusted sender/);
+    await assert.rejects(startRendererTracking({ bridge, enabled: () => true }), /untrusted sender/);
+    assert.equal(existsSync(main.writer.currentFile()), false);
+  });
+
+  it('drops and reports records from a frame the app does not trust', async () => {
+    const trusted = launch();
+    const tracker = await startRendererTracking({ bridge: trusted.bridge, enabled: () => true });
+    tracker.track('app.opened');
+    const [good] = logRecords();
+
+    const { ipcRenderer, errors, main } = launch({ frameUrl: 'https://evil.example/' });
+    ipcRenderer.send('feature-tracking:append', { ...good, install: main.session.install, run: main.session.run });
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /untrusted sender/);
+    assert.equal(existsSync(main.writer.currentFile()), false);
+  });
+
+  it('treats a sender check that throws, or a missing frame, as untrusted', async () => {
+    const electron = fakeElectron();
+    setupTrackingMain({
+      app: electron.app,
+      ipcMain: electron.ipcMain,
+      isTrustedSender: () => {
+        throw new Error('boom');
+      },
+      onError: () => {},
+    });
+    await assert.rejects(async () => electron.handlers.get('feature-tracking:session')({ sender: {} }), /untrusted sender/);
+    const strict = fakeElectron();
+    setupTrackingMain({ app: strict.app, ipcMain: strict.ipcMain, isTrustedSender, onError: () => {} });
+    await assert.rejects(async () => strict.handlers.get('feature-tracking:session')({ sender: {}, senderFrame: null }), /untrusted sender/);
+  });
+
+  it('requires the app to pass a sender check', () => {
+    const electron = fakeElectron();
+    assert.throws(() => setupTrackingMain({ app: electron.app, ipcMain: electron.ipcMain }), /isTrustedSender/);
+  });
+
+  it('exposes only session and append to renderers; finished, markSent and export stay in the main process', async () => {
+    const { bridge, handlers, listeners } = launch();
+    assert.deepEqual(Object.keys(bridge).sort(), ['append', 'session']);
+    assert.deepEqual([...handlers.keys()], ['feature-tracking:session']);
+    assert.deepEqual([...listeners.keys()], ['feature-tracking:append']);
+
+    const tracker = await startRendererTracking({ bridge, enabled: () => true });
+    assert.ok(tracker);
+    const { createIpcSink } = await import('../templates/electron/renderer.ts');
+    const sink = createIpcSink(bridge);
+    await assert.rejects(sink.finished(), /main process/);
+    await assert.rejects(sink.markSent({ id: 'x', file: 'x' }), /main process/);
+    await assert.rejects(sink.export(), /main process/);
+  });
+
+  it('gives the main process the writer for the export menu and any uploader', async () => {
     const earlier = launch();
     (await startRendererTracking({ bridge: earlier.bridge, enabled: () => true })).track('app.opened');
     earlier.app.emit('will-quit');
 
     const { bridge, main } = launch();
     (await startRendererTracking({ bridge, enabled: () => true })).track('app.opened');
-
-    const finished = await bridge.finished();
-    assert.deepEqual(
-      finished.map((b) => b.id),
-      [`events-2026-12-18-${earlier.main.session.run}.jsonl`],
-    );
-    await bridge.markSent(finished[0]);
-    assert.deepEqual(await bridge.finished(), []);
-
-    const names = readZip(await bridge.export()).map((e) => e.name).sort();
-    assert.deepEqual(names, [`events-2026-12-18-${main.session.run}.jsonl`, `sent/events-2026-12-18-${earlier.main.session.run}.jsonl`]);
-  });
-
-  it('refuses, over IPC, to mark the current file as sent', async () => {
-    const { bridge, main } = launch();
-    (await startRendererTracking({ bridge, enabled: () => true })).track('app.opened');
-    const id = `events-2026-12-18-${main.session.run}.jsonl`;
-    await assert.rejects(bridge.markSent({ id, file: main.writer.currentFile() }), /not a finished run file/);
+    const [batch] = await main.writer.finished();
+    assert.equal(batch.id, `events-2026-12-18-${earlier.main.session.run}.jsonl`);
+    await main.writer.markSent(batch);
+    const names = readZip(await main.writer.export()).map((e) => e.name).sort();
+    assert.deepEqual(names, [`events-2026-12-18-${main.session.run}.jsonl`, `sent/${batch.id}`]);
   });
 });

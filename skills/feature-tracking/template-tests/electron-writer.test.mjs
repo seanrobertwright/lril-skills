@@ -213,6 +213,49 @@ describe('markSent', () => {
     w.close();
   });
 
+  it('never trusts the batch file path: it moves only the run file the writer listed under that id', async () => {
+    const old = writer(RUN_B);
+    old.append(record(1, RUN_B));
+    old.close();
+    const outside = mkdtempSync(join(tmpdir(), 'ft-outside-'));
+    try {
+      const { writeFileSync } = await import('node:fs');
+      const victim = join(outside, 'precious.txt');
+      writeFileSync(victim, 'keep me');
+      const w = writer();
+      const [listed] = await w.finished();
+      await w.markSent({ id: listed.id, file: victim });
+      assert.equal(readFileSync(victim, 'utf8'), 'keep me');
+      assert.ok(Object.hasOwn(snapshot(), `sent/${listed.id}`));
+      await assert.rejects(w.markSent({ id: victim, file: victim }), /not a finished run file/);
+      assert.equal(readFileSync(victim, 'utf8'), 'keep me');
+      w.close();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an id that is already in sent/, by either spelling', async () => {
+    const old = writer(RUN_B);
+    old.append(record(1, RUN_B));
+    old.close();
+    const w = writer();
+    const [batch] = await w.finished();
+    await w.markSent(batch);
+    await assert.rejects(w.markSent(batch), /not a finished run file/);
+    await assert.rejects(w.markSent({ id: `sent/${batch.id}`, file: join(dir, 'sent', batch.id) }), /not a finished run file/);
+    assert.ok(Object.hasOwn(snapshot(), `sent/${batch.id}`));
+    w.close();
+  });
+
+  it('refuses a batch that is not an object', async () => {
+    const w = writer();
+    for (const batch of [null, undefined, 'events-x.jsonl', 42]) {
+      await assert.rejects(w.markSent(batch), /not a finished run file/);
+    }
+    w.close();
+  });
+
   it('refuses to overwrite a file already in sent/', async () => {
     const old = writer(RUN_B);
     old.append(record(1, RUN_B));

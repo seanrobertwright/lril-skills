@@ -2,7 +2,8 @@
 /**
  * Renderer wiring. `await startRendererTracking<typeof plan>({ enabled })` asks the main process
  * for this run's session and returns a tracker whose `Sink` sends each record over IPC to the
- * main-process writer.
+ * main-process writer. Listing, moving and exporting run files happen in the main process, so the
+ * renderer sink's `finished`, `markSent` and `export` reject.
  *
  * Start one tracker per run. Two windows that each start one would both count `seq` from 1 in
  * the same run.
@@ -22,13 +23,16 @@ export interface RendererTrackingOptions {
   onError?: (error: unknown) => void;
 }
 
-/** A `Sink` that hands everything to the main-process writer through the preload bridge. */
+const mainOnly = (what: string) => (): Promise<never> =>
+  Promise.reject(new Error(`feature-tracking: ${what} runs in the main process; use the writer from setupTrackingMain`));
+
+/** A `Sink` that sends records to the main-process writer through the preload bridge. */
 export function createIpcSink(bridge: TrackingBridge): Sink {
   return {
     append: (record) => bridge.append(record),
-    finished: () => bridge.finished(),
-    markSent: (batch) => bridge.markSent(batch),
-    export: () => bridge.export(),
+    finished: mainOnly('finished'),
+    markSent: mainOnly('markSent'),
+    export: mainOnly('export'),
   };
 }
 
