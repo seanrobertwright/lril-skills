@@ -5,7 +5,8 @@
  * translucent bar for its 90% range, a black tick at its bar, coloured by state) with its counts
  * under it, frequency as a coloured number against its bar, and a verdict pill (solid when firm,
  * dashed and "Leaning ..." when leaning) with its reasons. The SVGs are styled only through
- * classes in the hashed stylesheet, so the CSP needs no inline styles.
+ * classes in the hashed stylesheet, so the CSP needs no inline styles. Retired features follow
+ * the table in a "Retired" list with their last measured numbers and no verdict.
  *
  * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
  * the inbox, so every value passes through esc(), every link through safeHref(), and the page
@@ -108,6 +109,8 @@ th { font-size: .85rem; color: #59636e; font-weight: 600; }
 .pill.leaning.keep { color: #1a7f37; }
 .pill.leaning.improve { color: #9a6700; }
 .pill.leaning.cut { color: #cf222e; }
+.retired { list-style: none; padding: 0; margin: .5rem 0 0; }
+.retired li { padding: .5rem 0; border-bottom: 1px solid #d1d9e0; }
 .reason { display: block; margin-top: .25rem; }
 .note { display: block; }
 `;
@@ -252,6 +255,33 @@ function shortWindowWarning({ from, to }) {
   return `This window is too short for any verdict: it spans ${count(days, 'day')}, and a feature needs at least ${MIN_EXPOSURE_DAYS} days of exposure. Use a longer --window.`;
 }
 
+/** One retired feature: its id, description, retirement version and last measured numbers. */
+function retiredItem(f) {
+  const { adoption, retention, frequency, completion } = f.measures;
+  const parts = [
+    `Retired in ${f.retired}, added in ${f.added}.`,
+    `Adoption: ${adoptionText(adoption)}.`,
+    `Retention: ${retention.rate === null ? 'no adopters' : `${retention.retained} of ${retention.adopters} (${percent(retention.rate)})`}.`,
+    `Frequency: ${frequency.value === null ? 'no adopters' : `${decimal(frequency.value)} uses per active week`}.`,
+  ];
+  if (completion.starts !== null) {
+    const counted = Math.min(completion.finishes, completion.starts);
+    const more = completion.finishes > counted ? ` ${count(completion.finishes, 'finish', 'finishes')} recorded; counted as ${counted}, the number of starts.` : '';
+    parts.push(`Completion: ${completion.rate === null ? 'no starts' : `${counted} of ${completion.starts} (${percent(completion.rate)})`}.${more}`);
+  }
+  return `<li><span class="id">${esc(f.id)}</span> ${esc(f.description)}<span class="events">${esc(parts.join(' '))}</span></li>`;
+}
+
+function retiredSection(retired) {
+  if (retired.length === 0) return '';
+  return `<h2 id="retired">Retired</h2>
+<p class="meta">Retired features have no verdict. Their numbers count only records from versions before they were retired.</p>
+<ul class="retired">
+${retired.map(retiredItem).join('\n')}
+</ul>
+`;
+}
+
 /** A `<ul>` of `items` (already HTML, already capped), with a closing "and N more" when cut short. */
 function cappedList(items, total) {
   const more = total - items.length;
@@ -338,7 +368,7 @@ ${LEGEND}
 ${rows}
 </tbody>
 </table>
-${dataNotes(model)}
+${retiredSection(model.retired)}${dataNotes(model)}
 </main>
 </body>
 </html>
@@ -370,6 +400,7 @@ export function renderMarkdown(model, htmlPath) {
   }
   const warning = shortWindowWarning(model.window);
   if (warning !== null) lines.push('', warning);
+  if (model.retired.length > 0) lines.push('', `Retired: ${model.retired.map((f) => code(f.id)).join(', ')}.`);
   if (inputs.skippedLines > 0) lines.push('', `${count(inputs.skippedLines, 'line')} skipped as unparsable or not valid records.`);
   lines.push('', `Report: ${htmlPath}`);
   return lines.join('\n');

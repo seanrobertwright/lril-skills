@@ -85,7 +85,7 @@ function featureOf({
   };
 }
 
-function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', zips = 0 } = {}) {
+function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', zips = 0, retired = [] } = {}) {
   return {
     app: 'demo-app',
     generatedAt: '2026-12-18T14:03:22.418Z',
@@ -106,6 +106,7 @@ function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', 
     unknownEvents: [],
     people: { active: 9, installs: 11 },
     features,
+    retired,
     htmlPath: 'report.html',
   };
 }
@@ -261,6 +262,23 @@ describe('renderHtml: header, legend and verdict', () => {
   it('says the summary counts are distinct records kept', () => {
     const summary = renderMarkdown(modelOf([featureOf({ id: 'a', adopters: 7, retained: 6, value: 2 })]), 'report.html');
     assert.match(summary, /412 distinct records kept from 3 run files/);
+  });
+});
+
+describe('renderHtml: retired features', () => {
+  it('lists them after the matrix and before the data notes, escaped, with completion capped at starts', () => {
+    const old = { ...featureOf({ id: 'old<b>', adopters: 7, retained: 6, value: 2, starts: 3, finishes: 5 }), retired: '0.6.0' };
+    const html = renderHtml(modelOf([featureOf({ id: 'a', adopters: 7, retained: 6, value: 2 })], { retired: [old] }));
+    const table = html.indexOf('</table>');
+    const retired = html.indexOf('<h2 id="retired">Retired</h2>');
+    const notes = html.indexOf('<h2 id="data-notes">');
+    assert.ok(table < retired && retired < notes, JSON.stringify({ table, retired, notes }));
+    const section = html.slice(retired, notes);
+    assert.match(section, /<ul class="retired">/);
+    assert.match(section, /old&lt;b&gt;/);
+    assert.doesNotMatch(section, /old<b>/);
+    assert.match(section, /Completion: 3 of 3 \(100%\)\. 5 finishes recorded; counted as 3, the number of starts\./);
+    assert.doesNotMatch(section, /5 of 3/);
   });
 });
 
