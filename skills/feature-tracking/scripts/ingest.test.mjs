@@ -297,6 +297,45 @@ describe('ingestion: readInbox limits', () => {
     });
   });
 
+  it('charges loose run files and unpacked zips to one budget, and lists what would pass it', () => {
+    withTempDir((dir) => {
+      const a = jsonl([record({ install: 'a', run: 'r1', seq: 1 })]);
+      const b = jsonl([record({ install: 'b-longer', run: 'r2', seq: 1 })]);
+      const c = jsonl([record({ install: 'c', run: 'r3', seq: 1 })]);
+      fs.writeFileSync(path.join(dir, 'a.jsonl'), a);
+      fs.writeFileSync(path.join(dir, 'b.jsonl'), b);
+      writeZip(path.join(dir, 'c.zip'), [{ name: 'c.jsonl', content: c }]);
+      // Room for a.jsonl and c.zip's entry, not for b.jsonl as well.
+      const runBytes = Buffer.byteLength(a) + Buffer.byteLength(c);
+
+      const inbox = readInbox(dir, { runBytes });
+
+      assert.deepEqual(inbox.unreadable.examples, [
+        { file: 'b.jsonl', reason: `would pass this run's budget of run-file bytes (${Buffer.byteLength(c)} left)` },
+      ]);
+      assert.deepEqual(
+        inbox.records.map((r) => r.install),
+        ['a', 'c'],
+      );
+      assert.equal(inbox.zips, 1);
+    });
+  });
+
+  it('refuses a zip once loose run files have spent the budget', () => {
+    withTempDir((dir) => {
+      const a = jsonl([record({ install: 'a', run: 'r1', seq: 1 })]);
+      fs.writeFileSync(path.join(dir, 'a.jsonl'), a);
+      writeZip(path.join(dir, 'b.zip'), [{ name: 'b.jsonl', content: a }]);
+
+      const inbox = readInbox(dir, { runBytes: Buffer.byteLength(a) });
+
+      assert.equal(inbox.unreadable.count, 1);
+      assert.equal(inbox.unreadable.examples[0].file, 'b.zip');
+      assert.match(inbox.unreadable.examples[0].reason, /budget of run-file bytes \(0 left\)/);
+      assert.equal(inbox.zips, 0);
+    });
+  });
+
   it('lists a subfolder it cannot open as unreadable and walks the rest', () => {
     withTempDir((dir) => {
       writeRunFile(path.join(dir, 'locked'), 'a.jsonl', [record({ install: 'a', run: 'r1', seq: 1 })]);

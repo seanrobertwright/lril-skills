@@ -15,17 +15,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { MAX_LISTED, addCapped, cappedList } from './capped.mjs';
 import { parseTimestamp } from './dates.mjs';
-import { MAX_ENTRY_BYTES, ZipError, createBudget, readZip } from './zip.mjs';
+import { MAX_ENTRY_BYTES, MAX_RUN_BYTES, ZipError, createBudget, readZip } from './zip.mjs';
 
 /** The newest record schema version this analysis reads. */
 export const KNOWN_VERSION = 1;
 
-/**
- * The most items any list in the inbox result or the data notes holds (conflicts, unreadable
- * files, newer schema versions, unknown events); counts always cover them all.
- */
-export const MAX_LISTED = 50;
+export { MAX_LISTED };
 
 const RUNTIMES = new Set(['tauri', 'electron', 'web']);
 
@@ -88,16 +85,6 @@ function isZip(name) {
   return name.toLowerCase().endsWith('.zip');
 }
 
-/** A list of at most MAX_LISTED items, with the total it was cut from. */
-function cappedList() {
-  return { count: 0, examples: [] };
-}
-
-function addCapped(list, item) {
-  list.count += 1;
-  if (list.examples.length < MAX_LISTED) list.examples.push(item);
-}
-
 /** A short, fixed-size fingerprint of a record's content, so `seen` never holds whole lines. */
 function fingerprint(raw) {
   return crypto.createHash('sha256').update(canonical(raw)).digest('base64');
@@ -127,8 +114,12 @@ function inboxFiles(folder, unreadable, readDir, rel = '') {
   return out;
 }
 
-/** A file over the size limit: reported, never read. */
+/** A file over the size limit or the run's budget: reported, and none of it used. */
 class TooLarge extends Error {}
+
+function overBudget(budget) {
+  return `would pass this run's budget of run-file bytes (${budget.remaining} left)`;
+}
 
 function listDir(dir) {
   return fs.readdirSync(dir, { withFileTypes: true });
@@ -137,9 +128,14 @@ function listDir(dir) {
 /**
  * Read every `.jsonl` run file under `folder` at any depth, and every one inside each `.zip`
  * export there, in name order. A subfolder that cannot be listed, a file that cannot be read or
- * is larger than `maxFileBytes`, and a zip that cannot be read or would pass the run's budget
- * of unpacked zip bytes (zip.mjs `MAX_RUN_BYTES`) are listed in `unreadable` with the reason;
- * none of their records are used, and the rest of the inbox is still read.
+ * is larger than `maxFileBytes`, and a zip that cannot be read, are listed in `unreadable` with
+ * the reason; none of their records are used, and the rest of the inbox is still read.
+ *
+ * One budget of `runBytes` (zip.mjs `MAX_RUN_BYTES`) covers all the run-file text a run reads:
+ * each loose `.jsonl` file's bytes and each zip's unpacked run files are charged to it, and a file
+ * or zip that would pass what is left is listed in `unreadable` too. Memory therefore stays a
+ * bounded multiple of the budget: the text of one file or zip at a time, and the parsed records
+ * kept, with a fixed-size fingerprint each, which the analysis needs whole.
  *
  * Newer-schema records are counted once per distinct content, so the same export read twice
  * does not count them twice; their other fields are never read.
@@ -151,9 +147,9 @@ function listDir(dir) {
  * `{ file, reason }`, and every list holds at most MAX_LISTED items (`versions` the smallest,
  * with `moreVersions` true when there were others).
  *
- * `options.maxFileBytes` and `options.readDir` exist for tests.
+ * `options.maxFileBytes`, `options.runBytes` and `options.readDir` exist for tests.
  */
-export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, readDir = listDir } = {}) {
+export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, runBytes = MAX_RUN_BYTES, readDir = listDir } = {}) {
   const seen = new Map();
   const newerSeen = new Set();
   const records = [];
@@ -221,7 +217,7 @@ export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, readDir = li
     }
   }
 
-  const budget = createBudget();
+  const budget = createBudget(runBytes);
   for (const rel of inboxFiles(folder, unreadable, readDir)) {
     const file = path.join(folder, rel);
     let lines = null;
@@ -229,8 +225,12 @@ export function readInbox(folder, { maxFileBytes = MAX_ENTRY_BYTES, readDir = li
     try {
       const { size } = fs.statSync(file);
       if (size > maxFileBytes) throw new TooLarge(`larger than ${maxFileBytes} bytes`);
+      if (isRunFile(rel) && size > budget.remaining) throw new TooLarge(overBudget(budget));
       const bytes = fs.readFileSync(file);
       if (isRunFile(rel)) {
+        // Charged by what was read, in case the file grew after the size check.
+        if (bytes.length > budget.remaining) throw new TooLarge(overBudget(budget));
+        budget.remaining -= bytes.length;
         lines = parseText(bytes.toString('utf8'), rel);
       } else {
         // A zip's run files are parsed one entry at a time but only taken once the whole

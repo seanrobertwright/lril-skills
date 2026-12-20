@@ -16,7 +16,8 @@
  *   the current section, so the bullets after it are set aside too), and an indented bullet with
  *   no dated bullet above it.
  * - Only bullets dated inside the report window are shown; the rest are counted as earlier or
- *   later. At most MAX_LISTED notes are listed per feature, and each note's text and each
+ *   later. A retired feature's window starts with its first note, matching its lifetime numbers,
+ *   so only its later notes are left out. At most MAX_LISTED notes are listed per feature, and each note's text and each
  *   set-aside line is cut to MAX_TEXT characters.
  *
  * Notes are display only: nothing here reads or changes a measure or a verdict.
@@ -26,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isoDay, parseDay } from './dates.mjs';
-import { MAX_LISTED } from './records.mjs';
+import { MAX_LISTED, addCapped, cappedList } from './capped.mjs';
 
 /** The largest notes file read, in bytes. A hand-kept file is far smaller. */
 export const MAX_NOTES_BYTES = 8 * 1024 * 1024;
@@ -95,15 +96,11 @@ function clip(text) {
  */
 export function parseNotes(text) {
   const sections = [];
-  const setAside = { count: 0, examples: [] };
+  const setAside = cappedList();
   let section = null;
   let last = null;
-  const aside = (i, line, reason) => {
-    setAside.count += 1;
-    if (setAside.examples.length < MAX_LISTED) {
-      setAside.examples.push({ line: i + 1, heading: section === null ? null : clip(section.heading), text: clip(line.trim()), reason });
-    }
-  };
+  const aside = (i, line, reason) =>
+    addCapped(setAside, { line: i + 1, heading: section === null ? null : clip(section.heading), text: clip(line.trim()), reason });
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   lines.forEach((raw, i) => {
     const line = raw.trimEnd();
@@ -168,7 +165,8 @@ function finish({ dated, earlier, later }) {
 }
 
 /**
- * Match parsed notes to the plan's features for the window `[fromMs, toMs)`. Returns
+ * Match parsed notes to the plan's features for the window `[fromMs, toMs)`, or, for a retired
+ * feature, for everything before `toMs`, as its numbers are (so it has no earlier notes). Returns
  * `{ byFeature: Map<id, notes>, app: notes, unmatched: { count, examples: [{ heading, bullets }] } }`
  * where notes is `{ inWindow, shown: [{ date, text }], earlier, later }`: `inWindow` counts every
  * note dated in the window and `shown` lists at most MAX_LISTED of them, newest first and in file
@@ -178,6 +176,8 @@ function finish({ dated, earlier, later }) {
  */
 export function matchNotes(parsed, plan, { fromMs, toMs }) {
   const ids = new Set(plan.features.map((f) => f.id));
+  // A retired feature's numbers count every record up to the window's end, so its notes do too.
+  const retired = new Set(plan.features.filter((f) => f.retired !== null).map((f) => f.id));
   const collected = new Map();
   const appBucket = bucket();
   const unmatchedCounts = new Map();
@@ -185,18 +185,15 @@ export function matchNotes(parsed, plan, { fromMs, toMs }) {
     const id = plan.resolveFeature(heading);
     if (ids.has(id)) {
       if (!collected.has(id)) collected.set(id, bucket());
-      addBullets(collected.get(id), bullets, fromMs, toMs);
+      addBullets(collected.get(id), bullets, retired.has(id) ? -Infinity : fromMs, toMs);
     } else if (heading === APP_ID) addBullets(appBucket, bullets, fromMs, toMs);
     else unmatchedCounts.set(heading, (unmatchedCounts.get(heading) ?? 0) + bullets.length);
   }
   const byFeature = new Map();
   for (const [id, entry] of collected) byFeature.set(id, finish(entry));
-  const examples = [];
-  for (const [heading, n] of unmatchedCounts) {
-    if (examples.length === MAX_LISTED) break;
-    examples.push({ heading: clip(heading), bullets: n });
-  }
-  return { byFeature, app: finish(appBucket), unmatched: { count: unmatchedCounts.size, examples } };
+  const unmatched = cappedList();
+  for (const [heading, n] of unmatchedCounts) addCapped(unmatched, { heading: clip(heading), bullets: n });
+  return { byFeature, app: finish(appBucket), unmatched };
 }
 
 /** The notes for a feature with none. */

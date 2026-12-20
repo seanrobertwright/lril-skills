@@ -1,4 +1,4 @@
-// feature-tracking template: core/track.ts v2
+// feature-tracking template: core/track.ts v3
 /**
  * The logger core. `track('<feature>.<event>', props)` assembles a v1 record and hands it to a
  * `Sink`. The call is typed from the tracking plan: an undeclared event, wrong or missing props,
@@ -170,7 +170,8 @@ export function startSession(options: {
 
 const RECORD_FIELDS: readonly string[] = ['v', 'ts', 'seq', 'name', 'props', 'install', 'run', 'app', 'os', 'runtime', 'dev', 'user'];
 const TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-const NAME_RE = /^[^.\s]+\.\S+$/;
+/** `<feature>.<event>` with no whitespace, as the Rust writer counts it: `\s` plus U+0085 (NEL). */
+const NAME_RE = /^[^.\s\u0085]+\.[^\s\u0085]+$/;
 
 function isFlatValue(value: unknown): value is PropValueOnDisk {
   return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));

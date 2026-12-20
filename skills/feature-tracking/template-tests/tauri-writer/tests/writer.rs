@@ -439,3 +439,59 @@ fn mark_sent_never_replaces_a_dangling_link_in_sent() {
     assert_eq!(lines(&fs::read_to_string(dir.path().join(&listed.id)).unwrap()).len(), 1);
     assert!(fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
 }
+
+// --- the copy fallback, for a file system without hard links ----------------------------------
+
+use std::io::Write as _;
+
+use feature_tracking_tauri_writer_tests::writer::move_no_replace_with;
+
+fn no_hard_links(_: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no hard links here"))
+}
+
+fn full_copy(source: &mut fs::File, target: &mut fs::File) -> std::io::Result<()> {
+    std::io::copy(source, target).map(|_| ())
+}
+
+/// A copy that writes part of the file and then fails, as a full disk would.
+fn copy_that_fails_part_way(_: &mut fs::File, target: &mut fs::File) -> std::io::Result<()> {
+    target.write_all(b"half a rec")?;
+    Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full"))
+}
+
+#[test]
+fn without_hard_links_a_move_copies_then_removes_the_old_name() {
+    let dir = TempDir::new("ft-rust-writer");
+    let from = dir.path().join("from.jsonl");
+    let to = dir.path().join("to.jsonl");
+    fs::write(&from, "a record\n").unwrap();
+    assert!(move_no_replace_with(&from, &to, no_hard_links, full_copy).unwrap());
+    assert_eq!(fs::read_to_string(&to).unwrap(), "a record\n");
+    assert!(!from.exists());
+}
+
+#[test]
+fn without_hard_links_a_move_never_replaces_what_is_there() {
+    let dir = TempDir::new("ft-rust-writer");
+    let from = dir.path().join("from.jsonl");
+    let to = dir.path().join("to.jsonl");
+    fs::write(&from, "new\n").unwrap();
+    fs::write(&to, "already there\n").unwrap();
+    assert!(!move_no_replace_with(&from, &to, no_hard_links, full_copy).unwrap());
+    assert_eq!(fs::read_to_string(&to).unwrap(), "already there\n");
+    assert_eq!(fs::read_to_string(&from).unwrap(), "new\n");
+}
+
+#[test]
+fn without_hard_links_a_copy_that_fails_part_way_leaves_nothing_at_the_target() {
+    let dir = TempDir::new("ft-rust-writer");
+    let from = dir.path().join("from.jsonl");
+    let to = dir.path().join("to.jsonl");
+    fs::write(&from, "a record\n").unwrap();
+    assert!(move_no_replace_with(&from, &to, no_hard_links, copy_that_fails_part_way).unwrap_err().contains("disk full"));
+    assert!(fs::symlink_metadata(&to).is_err(), "the partial copy was left at the target");
+    assert_eq!(fs::read_to_string(&from).unwrap(), "a record\n");
+    // With the partial copy gone, a later move succeeds.
+    assert!(move_no_replace_with(&from, &to, no_hard_links, full_copy).unwrap());
+}

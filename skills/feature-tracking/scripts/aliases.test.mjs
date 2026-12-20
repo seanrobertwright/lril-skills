@@ -190,7 +190,7 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     ]);
   }
 
-  it('leaves the verdict table and lists its last measured numbers', () => {
+  it('leaves the verdict table and lists its lifetime numbers', () => {
     const { model } = retiredRun();
     assert.equal(model.features.some((f) => f.id === 'legacy'), false);
     assert.deepEqual(
@@ -212,7 +212,7 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.equal(feature(model, 'search').exposureDays, 27);
   });
 
-  it('keeps its last measured numbers once its records are older than the window', () => {
+  it('keeps its lifetime numbers once its records are older than the window', () => {
     const OLD = ['2026-06-01', '2026-06-08'];
     const old = [];
     for (const p of ['p1', 'p2']) for (const day of OLD) old.push(record({ install: p, ts: ts(day, 9), name: 'app.launched' }));
@@ -236,7 +236,11 @@ describe('analyse: retired features', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.equal(feature(model, 'app').measures.adoption.adopters, 3);
     const retiredSection = html.slice(html.indexOf('<h2 id="retired">'), html.indexOf('<h2 id="data-notes">'));
     assert.match(retiredSection, /2 of 2 people \(100%\)/);
+    assert.match(retiredSection, /lifetime totals/);
     assert.match(retiredSection, /up to the end of the window, however old/);
+    // The window sentence must not claim the old records were left out of everything.
+    const windowLine = /<p class="meta">Window: ([^<]*)<\/p>/.exec(html)[1];
+    assert.match(windowLine, /outside it left out, except that the Retired list also counts those before it/);
   });
 
   it('shows a Retired list in the report, escaped', () => {

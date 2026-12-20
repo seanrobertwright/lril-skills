@@ -1,4 +1,4 @@
-// feature-tracking template: electron/writer.ts v2
+// feature-tracking template: electron/writer.ts v3
 /**
  * The Electron main-process writer: the only process that writes run files. It implements the
  * `Sink` interface, so the core can also write to it directly from the main process.
@@ -18,6 +18,9 @@
  *   file in the log folder. It never replaces a file already in `sent/`, even one that appears
  *   there while it works. Nothing is ever deleted.
  * - `export()` zips every run file, in the folder and in `sent/`, including the current one so far.
+ *   Finished files are read, and every file deflated, on Node's thread pool (`zipFiles`), so a
+ *   long history does not freeze the app's windows while it exports. The current part is read
+ *   at once, so the export never holds half of a line being appended.
  * - Links are never followed: a symbolic link or junction named like a run file is not a run file
  *   (it is not listed, moved or exported), the current file is never written through a link, and
  *   a `sent` that is a link (or not a folder) is refused.
@@ -41,8 +44,8 @@ import { join } from 'node:path';
 
 import { utcDate } from '../core/clock.ts';
 import type { Batch, LogRecord, Sink } from '../core/track.ts';
-import { zip } from './zip.ts';
-import type { ZipEntry } from './zip.ts';
+import { zipFiles } from './zip.ts';
+import type { ZipEntry, ZipFile } from './zip.ts';
 
 export const SENT_FOLDER = 'sent';
 export const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
@@ -104,12 +107,14 @@ const isTaken = (error: unknown) => (error as { code?: string }).code === 'EEXIS
 /**
  * Moves `from` to `to` without ever replacing what is at `to`: a hard link made at `to` (which
  * fails when anything, even a dangling link, is there) and then the old name removed, or, where
- * the file system has no hard links, an exclusive copy and then the old name removed. Returns
- * false, changing nothing, when something was already at `to`.
+ * the file system has no hard links, an exclusive copy and then the old name removed (a copy that
+ * fails part-way is removed by `copyFileSync`). Returns false, changing nothing, when something
+ * was already at `to`. `link` stands in for `linkSync` in tests of a file system without hard
+ * links; nothing else passes it.
  */
-function moveNoReplace(from: string, to: string): boolean {
+export function moveNoReplace(from: string, to: string, link: (from: string, to: string) => void = linkSync): boolean {
   try {
-    linkSync(from, to);
+    link(from, to);
   } catch (error) {
     if (isTaken(error)) return false;
     try {
@@ -194,13 +199,18 @@ export function createRunWriter(options: RunWriterOptions): RunWriter {
   }
 
   async function exportZip(): Promise<Uint8Array> {
-    const entries: ZipEntry[] = [];
-    for (const name of runFiles(dir)) entries.push({ name, data: readFileSync(join(dir, name)) });
+    // The current part is still being appended to, so it is read now, in one go, between appends;
+    // an asynchronous read could end part-way through a line. It is at most about `maxBytes`. Every
+    // other run file is finished and never changes, so it is read on the thread pool.
+    const current = fileName();
+    const files: (ZipFile | ZipEntry)[] = runFiles(dir).map((name) =>
+      name === current ? { name, data: readFileSync(join(dir, name)) } : { name, path: join(dir, name) },
+    );
     const sent = sentFolder(dir);
     if (sent !== null) {
-      for (const name of runFiles(sent)) entries.push({ name: `${SENT_FOLDER}/${name}`, data: readFileSync(join(sent, name)) });
+      for (const name of runFiles(sent)) files.push({ name: `${SENT_FOLDER}/${name}`, path: join(sent, name) });
     }
-    return zip(entries);
+    return zipFiles(files);
   }
 
   return { append, finished, markSent, export: exportZip, currentFile, close };

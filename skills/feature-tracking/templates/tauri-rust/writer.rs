@@ -1,4 +1,4 @@
-// feature-tracking template: tauri-rust/writer.rs v2
+// feature-tracking template: tauri-rust/writer.rs v3
 //! The Tauri core's writer: the only code that writes run files. It behaves as the Electron
 //! writer (`electron/writer.ts`) does.
 //!
@@ -114,12 +114,26 @@ fn sent_folder(dir: &Path, create: bool) -> Result<Option<PathBuf>, String> {
 
 /// Moves `from` to `to` without ever replacing what is at `to`: a hard link made at `to` (which
 /// fails when anything, even a dangling link, is there) and then the old name removed, or, where
-/// the file system has no hard links, an exclusive copy and then the old name removed. The
-/// records are at `to` before `from` goes. `Ok(false)` means something was already at `to` and
-/// nothing changed.
+/// the file system has no hard links, an exclusive copy and then the old name removed. A copy
+/// that fails part-way is removed again, so it never blocks a later move or doubles an export.
+/// The records are at `to` before `from` goes. `Ok(false)` means something was already at `to`
+/// and nothing changed.
 fn move_no_replace(from: &Path, to: &Path) -> Result<bool, String> {
+    move_no_replace_with(from, to, |a, b| fs::hard_link(a, b), |source, target| std::io::copy(source, target).map(|_| ()))
+}
+
+/// `move_no_replace` with its hard-link and copy steps given as `link` and `copy`, so a test can
+/// stand in for a file system without hard links, or a copy that fails part-way. Not for use
+/// outside this module and its tests.
+#[doc(hidden)]
+pub fn move_no_replace_with(
+    from: &Path,
+    to: &Path,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    copy: impl FnOnce(&mut File, &mut File) -> std::io::Result<()>,
+) -> Result<bool, String> {
     let taken = |e: &std::io::Error| e.kind() == std::io::ErrorKind::AlreadyExists;
-    match fs::hard_link(from, to) {
+    match link(from, to) {
         Ok(()) => {}
         Err(e) if taken(&e) => return Ok(false),
         Err(_) => {
@@ -129,8 +143,13 @@ fn move_no_replace(from: &Path, to: &Path) -> Result<bool, String> {
                 Err(e) if taken(&e) => return Ok(false),
                 Err(e) => return Err(io_error(to, e)),
             };
-            std::io::copy(&mut source, &mut target).map_err(|e| io_error(to, e))?;
-            target.sync_all().map_err(|e| io_error(to, e))?;
+            // `to` is ours from here: create_new made it. Remove it if the copy does not finish.
+            let copied = copy(&mut source, &mut target).and_then(|()| target.sync_all());
+            if let Err(e) = copied {
+                drop(target);
+                let _ = fs::remove_file(to);
+                return Err(io_error(to, e));
+            }
         }
     }
     fs::remove_file(from).map_err(|e| io_error(from, e))?;

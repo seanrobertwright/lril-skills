@@ -116,7 +116,11 @@ function checkFormerly(where, formerly, isValid, kind, problems) {
   return [...new Set(out)];
 }
 
-const WHITESPACE_RE = /\s/;
+/**
+ * Whitespace as the Rust writer counts it (`char::is_whitespace`, plus U+FEFF): JavaScript's `\s`
+ * leaves out U+0085 (NEL), so it is added.
+ */
+const WHITESPACE_RE = /[\s\u0085]/;
 
 /** Check one event entry at `<id>.<eventId>`. Returns its former names. */
 function checkEvent(where, entry, problems) {
@@ -221,10 +225,11 @@ function checkSuccess(id, success, eventIds, problems) {
 
 /**
  * Check a plan object. Returns `{ features, resolve, isKnown, resolveFeature }`, or throws an InputError naming
- * every problem. `features` is `[{ id, description, added, retired, formerly, events, success }]`
- * in plan order, retired features included, where `retired` is a version or null, `formerly`
- * lists former feature ids, `events` lists the event ids and `success` is what `checkSuccess`
- * resolves. `resolve(name)` gives a record name's current full name through the aliases, and
+ * every problem. `features` is
+ * `[{ id, description, added, retired, formerly, events, eventFormerly, success }]` in plan
+ * order, retired features included, where `retired` is a version or null, `formerly` lists former
+ * feature ids, `events` lists the event ids, `eventFormerly` maps each event id to its distinct
+ * former names, and `success` is what `checkSuccess` resolves. `resolve(name)` gives a record name's current full name through the aliases, and
  * `isKnown(name)` says whether that is an event the plan declares. `resolveFeature(id)` gives a
  * feature id's current id through the feature aliases.
  */
@@ -285,7 +290,7 @@ export function validatePlan(raw, file) {
   }
   const { resolve, isKnown, resolveFeature } = buildNames(features, problems);
   if (problems.length > 0) throw planError(file, problems);
-  return { features: features.map(({ eventFormerly, ...f }) => f), resolve, isKnown, resolveFeature };
+  return { features, resolve, isKnown, resolveFeature };
 }
 
 /** Load and check the plan module at the absolute path `file`. */

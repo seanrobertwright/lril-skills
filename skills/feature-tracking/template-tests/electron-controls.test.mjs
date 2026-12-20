@@ -277,13 +277,22 @@ describe('the tracking controls', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.deepEqual(errors, []);
   });
 
-  it('reports a failed export to onError from the menu', async () => {
+  it('reports a failed export to onError from the menu', { timeout: 5000 }, async () => {
     const { main } = launch();
     const errors = [];
+    let reported;
+    const firstError = new Promise((resolve) => {
+      reported = resolve;
+    });
     const host = fakeHost({ savePath: 'relative.zip' });
-    const controls = createTrackingControls({ writer: main.writer, setting: main.setting, ...host, onError: (e) => errors.push(e) });
+    const onError = (e) => {
+      errors.push(e);
+      reported();
+    };
+    const controls = createTrackingControls({ writer: main.writer, setting: main.setting, ...host, onError });
     controls.menuItems()[1].click();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // The click returns at once; wait for the handler to report, not for a fixed time.
+    await firstError;
     assert.equal(errors.length, 1);
   });
 

@@ -42,14 +42,14 @@ export function parseCheckArgs(argv) {
   return resolved;
 }
 
-function featureLine(feature, raw) {
+function featureLine(feature) {
   const facts = [`added ${feature.added}`];
   if (feature.retired !== null) facts.push(`retired ${feature.retired}`);
   else facts.push(feature.success.tier);
   if (feature.formerly.length > 0) facts.push(`formerly ${feature.formerly.join(', ')}`);
   const events = feature.events.map((event) => {
-    const formerly = raw[feature.id].events[event].formerly ?? [];
-    return formerly.length > 0 ? `${event} (formerly ${[...new Set(formerly)].join(', ')})` : event;
+    const formerly = feature.eventFormerly.get(event) ?? [];
+    return formerly.length > 0 ? `${event} (formerly ${formerly.join(', ')})` : event;
   });
   return `- ${feature.id} (${facts.join(', ')}): ${events.join(', ')}`;
 }
@@ -59,13 +59,11 @@ export async function main(argv) {
   requireTypeStripping('check-plan');
   const file = parseCheckArgs(argv);
   const plan = await loadPlan(file);
-  // loadPlan has just imported and checked this module, so the import is cached and the plan valid.
-  const raw = (await import(pathToFileURL(file).href)).plan;
   const retired = plan.features.filter((f) => f.retired !== null).length;
   const total = plan.features.length;
   const lines = [
     `Plan OK: ${total} feature${total === 1 ? '' : 's'} (${total - retired} live, ${retired} retired)`,
-    ...plan.features.map((f) => featureLine(f, raw)),
+    ...plan.features.map(featureLine),
   ];
   return lines.join('\n');
 }

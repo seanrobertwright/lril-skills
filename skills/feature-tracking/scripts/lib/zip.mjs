@@ -33,10 +33,13 @@ export const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
 /** The most one archive may unpack to, all its kept entries together. */
 export const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 
-/** The most a whole inbox run may unpack from zips, when the caller makes no budget of its own. */
+/**
+ * The most run-file text a whole inbox run may read, loose `.jsonl` files and unpacked zip entries
+ * together (see records.mjs `readInbox`), and the default budget of a readZip call.
+ */
 export const MAX_RUN_BYTES = 512 * 1024 * 1024;
 
-/** A budget of unpacked bytes, shared by every readZip call it is passed to. */
+/** A budget of run-file bytes, shared by every readZip call it is passed to and by its caller. */
 export function createBudget(bytes = MAX_RUN_BYTES) {
   return { remaining: bytes };
 }
@@ -147,7 +150,7 @@ export function* readZip(buf, keep = () => true, budget = createBudget()) {
   }
   if (declared > MAX_ARCHIVE_BYTES) throw new ZipError(`the archive unpacks to more than ${MAX_ARCHIVE_BYTES} bytes`);
   if (declared > budget.remaining) {
-    throw new ZipError(`the archive would pass this run's budget of unpacked zip bytes (${budget.remaining} left)`);
+    throw new ZipError(`the archive would pass this run's budget of run-file bytes (${budget.remaining} left)`);
   }
 
   for (const entry of kept) {

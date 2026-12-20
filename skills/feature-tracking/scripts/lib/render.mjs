@@ -6,9 +6,10 @@
  * under it, frequency as a coloured number against its bar, and a verdict pill (solid when firm,
  * dashed and "Leaning ..." when leaning) with its reasons. The SVGs are styled only through
  * classes in the hashed stylesheet, so the CSP needs no inline styles. Retired features follow
- * the table in a "Retired" list with their last measured numbers and no verdict. A feature with
- * qualitative notes gets a "Notes" line after its reasons, a `<details>` that expands to the notes
- * dated in the window; `## app` notes, when the plan declares no `app` feature, get the same block
+ * the table in a "Retired" list with their lifetime numbers (every record up to the window's end)
+ * and no verdict. A feature with qualitative notes gets a "Notes" line after its reasons, a
+ * `<details>` that expands to the notes dated in the window (for a retired feature, up to the
+ * window's end); `## app` notes, when the plan declares no `app` feature, get the same block
  * above the features table.
  *
  * Feature ids, event names, descriptions and inbox file names come from the plan, the records and
@@ -20,7 +21,7 @@
 import crypto from 'node:crypto';
 
 import { parseTimestamp, readableUtc } from './dates.mjs';
-import { MAX_LISTED } from './records.mjs';
+import { MAX_LISTED } from './capped.mjs';
 import { count } from './text.mjs';
 import { MIN_EXPOSURE_DAYS } from './verdict.mjs';
 
@@ -64,8 +65,17 @@ function adoptionText({ adopters, eligible, rate }) {
   return `${adopters} of ${count(eligible, 'person', 'people')} (${percent(rate)})`;
 }
 
-function windowText({ weeks, from, to, recordsOutside }) {
-  const outside = recordsOutside > 0 ? `, ${count(recordsOutside, 'record')} outside it left out` : '';
+/**
+ * The window in words. Records outside it are left out, except that a retired feature's numbers
+ * also count the records before it, so with retired features the sentence says so.
+ */
+function windowText({ weeks, from, to, recordsOutside }, hasRetired) {
+  let outside = '';
+  if (recordsOutside > 0) {
+    outside = hasRetired
+      ? `, ${count(recordsOutside, 'record')} outside it left out, except that the Retired list also counts those before it`
+      : `, ${count(recordsOutside, 'record')} outside it left out`;
+  }
   return `the ${count(weeks, 'ISO week')} from ${from} to ${to}${outside}`;
 }
 
@@ -238,13 +248,13 @@ ${verdictCell(f)}
 
 /** A legend sample: a small SVG holding one chart part, hidden from assistive tech. */
 function sample(part) {
-  return `<svg class="sample" aria-hidden="true" viewBox="0 0 28 ${HEIGHT}" width="28" height="${HEIGHT}">${part}</svg>`;
+  return `<svg class="sample" aria-hidden="true" viewBox="0 0 28 ${esc(HEIGHT)}" width="28" height="${esc(HEIGHT)}">${part}</svg>`;
 }
 
 const LEGEND = `<ul class="legend" aria-label="How to read the charts">
-<li>${sample(`<circle class="dot" cx="14" cy="${MID}" r="4.5"/>`)}Dot: the value</li>
-<li>${sample(`<line class="range" x1="5" x2="23" y1="${MID}" y2="${MID}"/>`)}Translucent bar: the 90% range</li>
-<li>${sample(`<line class="tick" x1="14" x2="14" y1="2" y2="${HEIGHT - 2}"/>`)}Black tick: the bar the measure is judged against</li>
+<li>${sample(`<circle class="dot" cx="14" cy="${esc(MID)}" r="4.5"/>`)}Dot: the value</li>
+<li>${sample(`<line class="range" x1="5" x2="23" y1="${esc(MID)}" y2="${esc(MID)}"/>`)}Translucent bar: the 90% range</li>
+<li>${sample(`<line class="tick" x1="14" x2="14" y1="2" y2="${esc(HEIGHT - 2)}"/>`)}Black tick: the bar the measure is judged against</li>
 <li class="meets"><span class="swatch"></span>Clearly meets: the whole range is at or above the bar</li>
 <li class="borderline"><span class="swatch"></span>Borderline: the range straddles the bar (frequency: within 25% of it)</li>
 <li class="misses"><span class="swatch"></span>Clearly misses: the whole range is below the bar</li>
@@ -265,7 +275,7 @@ function shortWindowWarning({ days }) {
   return `This window is too short for any verdict: it spans ${count(days, 'day')}, and a feature needs at least ${MIN_EXPOSURE_DAYS} days of exposure. Use a longer --window.`;
 }
 
-/** One retired feature: its id, description, retirement version and last measured numbers. */
+/** One retired feature: its id, description, retirement version and lifetime numbers. */
 function retiredItem(f) {
   const { adoption, retention, frequency, completion } = f.measures;
   const parts = [
@@ -285,8 +295,9 @@ function retiredItem(f) {
 function retiredSection(retired) {
   if (retired.length === 0) return '';
   return `<h2 id="retired">Retired</h2>
-<p class="meta">Retired features have no verdict. Their numbers count every record from versions before they were retired,
-up to the end of the window, however old, so they are the last ones measured.</p>
+<p class="meta">Retired features have no verdict. Their numbers are lifetime totals: they count every record from versions
+before they were retired, up to the end of the window, however old. Their notes likewise include those dated before the
+window.</p>
 <ul class="retired">
 ${retired.map(retiredItem).join('\n')}
 </ul>
@@ -414,12 +425,12 @@ export function renderHtml(model) {
 <body>
 <header>
 <h1>Feature tracking: ${esc(model.app)}</h1>
-<p class="meta">Window: ${esc(windowText(model.window))}. Records from ${esc(periodText(model.period))}. Generated ${esc(readableUtc(parseTimestamp(model.generatedAt)))}.</p>
+<p class="meta">Window: ${esc(windowText(model.window, model.retired.length > 0))}. Records from ${esc(periodText(model.period))}. Generated ${esc(readableUtc(parseTimestamp(model.generatedAt)))}.</p>
 <p class="meta">${esc(count(people.active, 'person', 'people'))} active on ${esc(count(people.installs, 'install'))}. ${esc(recordsText(inputs))}. Dev builds are excluded. <a href="${esc(notesHref)}">Data notes</a></p>
 ${warning === null ? '' : `<p class="warning">${esc(warning)}</p>\n`}</header>
 <main>
 ${appNotesBlock(model.notes.app)}<h2>Features</h2>
-<p class="meta">A person is eligible for a feature from their first record on a version at or above the one that added it, and is counted by their user label when the app sets one, and by install otherwise. Adoption is eligible people who used the feature. Retention is adopters who used it again in a later week. Frequency is the median uses per active week among adopters. Completion is finishes out of starts. Each rate shows its 90% range; a measure is borderline when that range straddles its bar, or for frequency when it is within 25% of its bar. A verdict resting on a borderline measure is leaning.</p>
+<p class="meta">A person is a user label, or an install with none: once any record from an install carries a user label, all of that install's records count under a label. A person is eligible for a feature from their first record on a version at or above the one that added it. Adoption is eligible people who used the feature. Retention is adopters who used it again in a later week. Frequency is the median uses per active week among adopters. Completion is finishes out of starts. Each rate shows its 90% range; a measure is borderline when that range straddles its bar, or for frequency when it is within 25% of its bar. A verdict resting on a borderline measure is leaning.</p>
 ${LEGEND}
 <table>
 <thead><tr><th scope="col">Feature</th><th scope="col">Adoption</th><th scope="col">Retention</th><th scope="col">Frequency</th><th scope="col">Completion</th><th scope="col">Verdict</th></tr></thead>
