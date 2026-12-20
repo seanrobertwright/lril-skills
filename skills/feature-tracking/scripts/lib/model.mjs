@@ -16,9 +16,10 @@
  *   `window.recordsOutside` and left out of everything else, except a retired feature's measures
  *   and the choice of an install's label (below and above).
  * - Active people are the units with any record in the window.
- * - A unit is eligible for a feature from its first record in the window on an app version at or
- *   above the feature's `added` (and, for a retired feature, below its `retired`). Only those
- *   qualifying records count toward the feature.
+ * - A unit is eligible for a live feature from its first record in the window on an app version
+ *   at or above the feature's `added`, and for a retired feature from its first record before the
+ *   window's end on a version from `added` up to, not including, `retired`. Only those qualifying
+ *   records count toward the feature.
  * - Exposure is the whole days from a feature's first qualifying record to the last record in
  *   the window (for a retired feature, to its last qualifying record).
  * - Uses are qualifying records naming one of the feature's use events (`success.use`, or all of
@@ -28,15 +29,16 @@
  *   the adopter has a qualifying record. Completion, when the plan names `success.start` and
  *   `success.finish`: finishes out of starts, with finishes capped at starts.
  * - A retired feature is measured the same way but over every record before the window's end,
- *   however old, so its numbers stay the last measured ones after its records leave the window.
- *   It has no verdict and is listed in `retired` instead of `features`.
+ *   however old, so its numbers are lifetime totals and stay put after its records leave the
+ *   window. It has no verdict and is listed in `retired` instead of `features`.
  * - Unknown events are the names of records in the window (dev records excluded) that are not a
  *   declared event of a plan feature (retired ones included), even through aliases, with how
  *   many records carry each, most first and then by name. The ingestion counts in `inputs` (files,
  *   records, duplicates, conflicts, skipped lines, newer-schema records, dev records) cover
  *   everything read, whatever its date.
  * - Each feature, retired ones included, carries its qualitative notes from `notes.md` (see
- *   `notes.mjs`) as `notes`, and the model's `notes` says what was read and set aside and holds the
+ *   `notes.mjs`) as `notes`: those dated in the window, or for a retired feature, like its numbers,
+ *   every one before the window's end, and the model's `notes` says what was read and set aside and holds the
  *   app-level `## app` notes when the plan declares no `app` feature. Notes are
  *   attached after the measures and verdicts are decided and never feed into them.
  */

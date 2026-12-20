@@ -2,7 +2,10 @@
 //! A small zip encoder for the usage-data export, with no crate. Entries are stored, not
 //! compressed: run files are small, and this keeps the code short. Entry names are UTF-8 and use
 //! `/` between folders. Every entry carries the fixed DOS date 1980-01-01, because the records
-//! inside hold their own timestamps. No zip64: an export over 4 GiB or 65535 files is an error.
+//! inside hold their own timestamps. No zip64: an export of 4 GiB or more, or of 65535 files or
+//! more, is an error. The fields stop one short of their maximum (0xffff entries, 0xffffffff
+//! bytes), because a reader takes those values to mean zip64, and the analyser refuses zip64. The
+//! Electron encoder (`electron/zip.ts`) has the same limits.
 
 pub struct ZipEntry {
     pub name: String,

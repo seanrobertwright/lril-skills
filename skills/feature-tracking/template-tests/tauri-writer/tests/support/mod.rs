@@ -150,8 +150,21 @@ pub fn read_zip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Reports that the running test skipped what it checks, because the OS refused a link. libtest
+/// has no skip, and it hides a passing test's `eprintln!` output, so this writes to the process's
+/// stderr directly: `cargo test` shows a `SKIPPED` line under the test's `ok`. With
+/// `FT_REQUIRE_LINKS=1` set it fails the test instead, for a machine that must run them all.
+pub fn skip(reason: &str) {
+    let test = std::thread::current().name().unwrap_or("a test").to_string();
+    if std::env::var("FT_REQUIRE_LINKS").as_deref() == Ok("1") {
+        panic!("{test}: {reason}, and FT_REQUIRE_LINKS=1 is set");
+    }
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "SKIPPED {test}: {reason}; nothing was checked");
+}
+
 /// Makes a file link at `link` to `target`. False when the OS refuses (such as Windows without
-/// the privilege for file links), so the caller can skip.
+/// the privilege for file links), after reporting the skip, so the caller returns.
 pub fn link_file(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
@@ -160,14 +173,14 @@ pub fn link_file(target: &Path, link: &Path) -> bool {
     match made {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("skipped: the OS refused a file link: {e}");
+            skip(&format!("the OS refused a file link ({e})"));
             false
         }
     }
 }
 
 /// Makes a folder link at `link` to `target`: a junction on Windows (which needs no privilege),
-/// a symbolic link elsewhere. False when the OS refuses.
+/// a symbolic link elsewhere. False when the OS refuses, after reporting the skip.
 pub fn link_dir(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link).is_ok();
@@ -182,7 +195,7 @@ pub fn link_dir(target: &Path, link: &Path) -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !made {
-        eprintln!("skipped: the OS refused a folder link");
+        skip("the OS refused a folder link");
     }
     made
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -9,7 +9,7 @@ import { readZip } from './zip-reader.mjs';
 import { SKIP_WITHOUT_STRIPPING } from '../scripts/test-support.mjs';
 
 // The templates are TypeScript: on a Node.js without type stripping, skip rather than fail to load.
-const { createRunWriter } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/writer.ts');
+const { createRunWriter, moveNoReplace } = SKIP_WITHOUT_STRIPPING ? {} : await import('../templates/electron/writer.ts');
 
 const STARTED = Date.UTC(2026, 11, 18, 9, 30, 0, 0);
 const RUN_A = '11111111-1111-4111-8111-111111111111';
@@ -319,10 +319,40 @@ describe('export', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     w.close();
   });
 
+  it('takes the current file as it stood when export was called, never part of a later line', async () => {
+    const w = writer();
+    w.append(record(1));
+    const pending = w.export();
+    w.append(record(2));
+    const [entry] = readZip(await pending);
+    assert.equal(entry.name, `events-2026-12-18-${RUN_A}.jsonl`);
+    assert.deepEqual(lines(entry.data.toString('utf8')).map((l) => JSON.parse(l).seq), [1]);
+    w.close();
+  });
+
   it('exports an empty zip when nothing has been written', async () => {
     const w = writer();
     assert.deepEqual(readZip(await w.export()), []);
     w.close();
+  });
+});
+
+describe('moving without hard links', { skip: SKIP_WITHOUT_STRIPPING }, () => {
+  const noHardLinks = () => {
+    throw Object.assign(new Error('no hard links here'), { code: 'EPERM' });
+  };
+
+  it('copies, then removes the old name', () => {
+    writeFileSync(join(dir, 'from.jsonl'), 'a record\n');
+    assert.equal(moveNoReplace(join(dir, 'from.jsonl'), join(dir, 'to.jsonl'), noHardLinks), true);
+    assert.deepEqual(snapshot(), { 'to.jsonl': 'a record\n' });
+  });
+
+  it('never replaces what is already at the target', () => {
+    writeFileSync(join(dir, 'from.jsonl'), 'new\n');
+    writeFileSync(join(dir, 'to.jsonl'), 'already there\n');
+    assert.equal(moveNoReplace(join(dir, 'from.jsonl'), join(dir, 'to.jsonl'), noHardLinks), false);
+    assert.deepEqual(snapshot(), { 'from.jsonl': 'new\n', 'to.jsonl': 'already there\n' });
   });
 });
 

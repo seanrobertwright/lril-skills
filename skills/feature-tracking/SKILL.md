@@ -50,9 +50,9 @@ The script:
   on the 23 line), because it loads the plan module directly. On an older Node it stops with a
   message naming the version needed
 - checks its arguments first: an empty or unsafe app id, an empty flag value, a `--window` that is
-  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date in 1970 or later, a
-  `--from` folder or `--plan` file that does not exist, or an unknown flag stops the run (exit 2)
-  with a message saying what is wrong
+  not a whole number of weeks from 1 to 104, an `--until` that is not a real `YYYY-MM-DD` date in
+  1970 or later, a `--from` folder or `--plan` file that does not exist, or an unknown flag stops
+  the run (exit 2) with a message saying what is wrong
 - checks the plan: every feature needs a non-empty `description`, an `added` version like
   `1.2.3`, and at least one event, and no feature or event id may contain a dot or whitespace,
   nor pass the writers' size limits (see [Tracking plan](#tracking-plan)). The optional
@@ -61,13 +61,14 @@ The script:
   listed
 - reads every `.jsonl` file and every `.zip` export at any depth under the inbox,
   `~/.feature-tracking/<app id>/inbox/` by default, so exports can be dropped in as they arrive.
-  Each line is one record. A zip it cannot read, or one that would unpack past the size limits
-  (256 MiB per entry, 512 MiB per zip, and 512 MiB from all zips in one run), any file in the
-  inbox larger than 256 MiB, or a subfolder it cannot open is named in the data notes, none of
-  its records are used, and the rest is read. Each export holds every run file the app still
-  keeps, so a newer export repeats an older one: remove superseded exports from the inbox. The
-  repeats are de-duplicated, but they still count against the 512 MiB budget for one run, and
-  the zips read after the budget is spent are left unread
+  Each line is one record. One run reads at most 512 MiB of run-file text, loose `.jsonl` files
+  and unpacked zip entries together. A zip it cannot read, or one that would unpack past the
+  size limits (256 MiB per entry, 512 MiB per zip), any file in the inbox larger than 256 MiB, a
+  file or zip that would pass what is left of the 512 MiB, or a subfolder it cannot open is named
+  in the data notes, none of its records are used, and the rest is read. Each export holds every
+  run file the app still keeps, so a newer export repeats an older one: remove superseded
+  exports from the inbox. The repeats are de-duplicated, but they still count against the
+  512 MiB, and the files read after it is spent are left unread
 - skips and counts a line that does not parse or is not a valid v1 record, such as a half-written
   last line after a crash
 - keeps one record per (`install`, `run`, `seq`), the first read, so the same export dropped twice
@@ -102,9 +103,10 @@ The script:
   finishes capped at starts and says when more were recorded. The verdict pill comes with its
   reasons: a firm verdict's pill is solid; a leaning one is dashed, reads "Leaning …" and names
   the borderline measures it rests on. Retired features are not in the table: a "Retired" list
-  after it gives each one's last measured numbers, with no verdict. Those numbers count every
-  record from a version before `retired` up to the window's end, however old, so they do not
-  fall to zero once the feature's records leave the window. Data notes come last. The
+  after it gives each one's lifetime numbers, with no verdict. Those numbers count every record
+  from a version before `retired` up to the window's end, however old, so they do not fall to
+  zero once the feature's records leave the window; its notes likewise include those dated
+  before the window. Data notes come last. The
   page has no external assets and no JavaScript, so it opens offline. The data notes say what
   was read, skipped, set aside, de-duplicated and excluded across everything read, whatever its
   date, and list the event names the plan does not declare, with their counts, among the non-dev
@@ -119,8 +121,8 @@ Set `FEATURE_TRACKING_HOME` to use a data folder other than `~/.feature-tracking
 
 ### 3. Pass on the summary
 
-Give the user the summary as printed, and the report path so they can open it. Say which
-verdicts are only leaning, and never present a leaning verdict or "not enough data" as settled. If the run
+Give the user the summary as printed, and the report path so they can open it. Say which verdicts
+are only leaning, and never present a leaning verdict or "not enough data" as settled. If the run
 stopped with exit 2, pass on its message as it is and say what to fix. Never guess numbers.
 
 ## instrument
@@ -327,7 +329,8 @@ date.
 - Each feature gets a "Notes" line under its verdict reasons with the count of notes dated in the
   report window, which expands to them, newest first (at most 50, then "and N more"). Notes
   dated before the window are counted as "earlier", and those after `--until` as "later";
-  neither kind is listed. A note longer than 1000 characters is cut short.
+  neither kind is listed. A retired feature's notes, like its numbers, run from the earliest up
+  to the window's end, so it has no "earlier" ones. A note longer than 1000 characters is cut short.
 - These lines are listed in the data notes with their line numbers: a bullet that does not start
   with a real `YYYY-MM-DD` date, a bullet outside any `##` heading, a heading with no space after
   its `#`s (the bullets after it are listed too, so none lands under the wrong feature), and an
@@ -383,7 +386,7 @@ An event's `props` maps each prop to `'string'`, `'number'`, `'boolean'` or a li
 such as `['pdf', 'csv']`. Any other type fails plan validation, as does a feature or event key
 the plan does not define.
 
-Plan validation also refuses what the event writers would refuse in every record of an event, so
+Plan validation also refuses what the event writers would refuse in records of an event, so
 no feature's records are dropped without a word: whitespace in a feature or event id, a full
 `<feature>.<event>` name longer than 200 characters, more than 32 props on one event, a prop key
 longer than 64 characters, and a listed prop value longer than 256 characters. These are the
@@ -431,8 +434,8 @@ export const plan = {
 - **Split:** retire the old feature and add the new ones; each new feature counts from its own
   `added`.
 - **Retire:** add `retired: '<version>'`, later than `added`. The feature leaves the verdict
-  table and is listed under "Retired" with its last measured numbers, counted over all its
-  records before the window's end, not only those in the window. Its events stay known, and
+  table and is listed under "Retired" with its lifetime numbers, counted over all its records
+  before the window's end, not only those in the window. Its events stay known, and
   its records from versions at or after `retired` are ignored. Its exposure ends at the last
   record from a version before `retired`.
 
@@ -470,9 +473,9 @@ node <this skill's folder>/scripts/setup.mjs <app folder> [--into <folder>]
 
 This run only reports. The script:
 
-- checks its arguments first: a missing app folder or one that does not exist, an `--into` that
-  is empty, absolute or outside the app folder (including through a link), a tracking folder that is a file, or an unknown
-  flag stops the run (exit 2) with a message saying what is wrong
+- checks its arguments first: a missing app folder or one that does not exist, an `--into` that is
+  empty, absolute or outside the app folder (including through a link), a tracking folder that is a
+  file, or an unknown flag stops the run (exit 2) with a message saying what is wrong
 - detects the app's kind. An app is Electron when its `package.json` lists `electron` in
   `dependencies` or `devDependencies`, and Tauri when it has a `src-tauri/` folder holding
   `tauri.conf.json`, `tauri.conf.json5` or `Tauri.toml`. A project that is both, or neither, is
@@ -535,12 +538,13 @@ Setup copies files only. Tell the user what is left, following
   to the app's menu.
 - Tauri: add the crates under [Tauri wiring](templates/README.md#tauri-wiring) to
   `src-tauri/Cargo.toml`, declare `mod feature_tracking;` in `src-tauri/src/lib.rs`, call
-  `setup_tracking` in the builder's `setup` hook with the app's trusted origins, register the
-  two commands with `tauri::generate_handler!`, register the dialog and opener plugins and add
-  the `usage_data_menu` submenu (the tracking checkbox, "Export usage data" and "Reveal usage
-  data") to the app's menu, and call `startWebviewTracking` with Tauri's `invoke` in the webview. Rust code can record events with `track` on the managed `Tracking`;
-  those calls are not type-checked against the plan, so the analysis lists events the plan does
-  not declare under "Unknown events" rather than dropping them.
+  `setup_tracking` in the builder's `setup` hook with the app's trusted origins, register the two
+  commands with `tauri::generate_handler!`, register the dialog and opener plugins and add the
+  `usage_data_menu` submenu (the tracking checkbox, "Export usage data" and "Reveal usage data") to
+  the app's menu, and call `startWebviewTracking` with Tauri's `invoke` in the webview. Rust code
+  can record events with `track` on the managed `Tracking`; those calls are not type-checked against
+  the plan, so the analysis lists events the plan does not declare under "Unknown events" rather
+  than dropping them.
 
 The new plan has no features, so `analyse` refuses it until a feature is added.
 

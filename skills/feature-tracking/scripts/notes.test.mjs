@@ -136,6 +136,20 @@ describe('analyse: qualitative notes', { skip: SKIP_WITHOUT_STRIPPING }, () => {
     assert.match(html.slice(html.indexOf('id="retired"')), /Notes \(1\)/);
   });
 
+  it('shows a retired feature\'s notes from before the window, as its numbers count those records', () => {
+    const { model } = analyse('## legacy\n- 2025-01-05, liked it then\n- 2026-11-20, miss it\n- 2026-12-20, after the window\n## export\n- 2025-01-05, old\n');
+    assert.deepEqual(feature(model, 'legacy').notes, {
+      inWindow: 2,
+      shown: [
+        { date: '2026-11-20', text: 'miss it' },
+        { date: '2025-01-05', text: 'liked it then' },
+      ],
+      earlier: 0,
+      later: 1,
+    });
+    assert.deepEqual(feature(model, 'export').notes, { inWindow: 0, shown: [], earlier: 1, later: 0 });
+  });
+
   it('lists a heading that matches no feature in the data notes', () => {
     const { model, html } = analyse('## exprot\n- 2026-11-20, typo heading\n- 2026-11-21, again\n');
     assert.deepEqual(model.notes.unmatched, { count: 1, examples: [{ heading: 'exprot', bullets: 2 }] });

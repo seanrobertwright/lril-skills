@@ -1,4 +1,4 @@
-// feature-tracking template: tauri-rust/setting.rs v1
+// feature-tracking template: tauri-rust/setting.rs v2
 //! The persisted tracking setting, the off switch a person controls, the counterpart of
 //! `electron/setting.ts`. It is kept in `<app_data_dir>/feature-tracking/settings.json` as
 //! `{"enabled":false}` or `{"enabled":true}`.
@@ -6,19 +6,22 @@
 //! - Tracking is on by default. A missing, unreadable or corrupt file, or one that does not hold
 //!   a boolean `enabled`, means on.
 //! - Links are never followed: a setting file or folder that is a symbolic link or junction is
-//!   not read (so it means on), and a save through a setting folder that is a link is refused.
+//!   not read (so it means on), even one swapped in between the check and the read, and a save
+//!   through a setting folder that is a link is refused.
 //! - A save writes a new file beside the old one and renames it over the old, so a crash never
 //!   leaves a half-written setting. Saves are serialised by a lock.
 //! - The file is read once, by `open`. `enabled()` answers from memory, so it is cheap enough to
 //!   check on every record.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde_json::Value;
+
+use super::clock::now_ms;
 
 pub const SETTING_FILE: &str = "settings.json";
 
@@ -32,17 +35,50 @@ fn is_real_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|m| !m.file_type().is_symlink() && m.is_dir()).unwrap_or(false)
 }
 
+/// Opens `file` for reading without following a link swapped in after it was checked, the
+/// counterpart of `O_NOFOLLOW` in `electron/setting.ts`. On Windows the open does not follow a
+/// reparse point, and the opened handle must be a plain file. Elsewhere the opened file must be
+/// the very file `checked` described (same device and inode), so a link to another file fails.
+fn open_no_follow(file: &Path, checked: &fs::Metadata) -> Option<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let opened = options.open(file).ok()?;
+    let meta = opened.metadata().ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != checked.dev() || meta.ino() != checked.ino() {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = checked;
+    Some(opened)
+}
+
 /// The saved choice in `folder`, or true when there is none that can be read safely.
 fn read_enabled(folder: &Path) -> bool {
     if !is_real_folder(folder) {
         return true;
     }
     let file = folder.join(SETTING_FILE);
-    match fs::symlink_metadata(&file) {
-        Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {}
+    let checked = match fs::symlink_metadata(&file) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => meta,
         _ => return true,
+    };
+    let Some(mut opened) = open_no_follow(&file, &checked) else { return true };
+    let mut text = String::new();
+    if opened.read_to_string(&mut text).is_err() {
+        return true;
     }
-    let Ok(text) = fs::read_to_string(&file) else { return true };
     match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(map)) => map.get("enabled").and_then(Value::as_bool).unwrap_or(true),
         _ => true,
@@ -56,8 +92,8 @@ fn io_error(path: &Path, e: std::io::Error) -> String {
 /// A temporary file name beside the setting file that no other save in this process uses.
 fn temp_name() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!(".{SETTING_FILE}.{}-{nanos}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst))
+    let ms = now_ms();
+    format!(".{SETTING_FILE}.{}-{ms}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst))
 }
 
 fn write_enabled(folder: &Path, on: bool) -> Result<(), String> {

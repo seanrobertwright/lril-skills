@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 
 use feature_tracking_tauri_writer_tests::clock::{utc_date, utc_timestamp};
-use feature_tracking_tauri_writer_tests::record::{parse_record, RECORD_LIMITS};
+use feature_tracking_tauri_writer_tests::record::{is_event_name, parse_record, RECORD_LIMITS};
 use feature_tracking_tauri_writer_tests::session::{is_uuid, start_session};
 use feature_tracking_tauri_writer_tests::trust::TrustedOrigins;
 use serde_json::{json, Value};
@@ -85,6 +85,26 @@ fn refuses_what_is_not_a_v1_record() {
     let mut missing = valid();
     missing.as_object_mut().unwrap().remove("app");
     refused(missing, "app is not a non-empty string");
+}
+
+/// The whitespace refused in a name. `template-tests/limits.test.mjs` pins the plan check and the
+/// TypeScript writer to the same list, so all three agree.
+const WRITER_WHITESPACE: [u32; 26] = [
+    0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
+    0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+];
+
+#[test]
+fn refuses_exactly_the_shared_whitespace_list_in_a_name() {
+    for code in 0..=0xffffu32 {
+        let Some(c) = char::from_u32(code) else { continue };
+        if c == '.' {
+            continue;
+        }
+        let expected = !WRITER_WHITESPACE.contains(&code);
+        assert_eq!(is_event_name(&format!("a{c}b.used")), expected, "U+{code:04X} in the feature");
+        assert_eq!(is_event_name(&format!("feature.a{c}b")), expected, "U+{code:04X} in the event");
+    }
 }
 
 #[test]

@@ -85,11 +85,11 @@ function featureOf({
   };
 }
 
-function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', days = 54, zips = 0, retired = [] } = {}) {
+function modelOf(features, { weeks = 8, from = '2026-10-26', to = '2026-12-18', days = 54, zips = 0, retired = [], recordsOutside = 0 } = {}) {
   return {
     app: 'demo-app',
     generatedAt: '2026-12-18T14:03:22.418Z',
-    window: { weeks, from, to, days, recordsOutside: 0 },
+    window: { weeks, from, to, days, recordsOutside },
     period: { from: '2026-11-02T09:00:00.000Z', to: '2026-12-17T10:00:00.000Z' },
     inputs: {
       folder: 'inbox',
@@ -225,6 +225,20 @@ describe('renderHtml: header, legend and verdict', () => {
     assert.match(header, /412 distinct records kept from 3 run files, counting those inside 1 zip export/);
     assert.doesNotMatch(header, /records? read/);
     assert.match(header, /Dev builds are excluded/);
+  });
+
+  it('says records outside the window are left out, and that retired features count the earlier ones', () => {
+    const live = featureOf({ id: 'a', adopters: 7, retained: 6, value: 2 });
+    const old = { ...featureOf({ id: 'old', adopters: 7, retained: 6, value: 2 }), retired: '0.6.0' };
+    const without = renderHtml(modelOf([live], { recordsOutside: 4 }));
+    assert.match(without, /to 2026-12-18, 4 records outside it left out\. Records from/);
+    const withRetired = renderHtml(modelOf([live], { recordsOutside: 4, retired: [old] }));
+    assert.match(withRetired, /4 records outside it left out, except that the Retired list also counts those before it\./);
+  });
+
+  it('states the people rule the model uses: one install, one person, under its label once it has one', () => {
+    const html = renderHtml(modelOf([featureOf({ id: 'a', adopters: 7, retained: 6, value: 2 })]));
+    assert.match(html, /once any record from an install carries a user label, all of that install's records count under a label/);
   });
 
   it('carries a legend for the dot, the range, the tick and the three state colours', () => {

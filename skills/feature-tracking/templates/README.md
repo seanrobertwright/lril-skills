@@ -47,8 +47,8 @@ The templates import each other with `.ts` extensions. The app's `tsconfig.json`
 ## Electron IPC and trust
 
 In Electron, renderers reach the writer through two IPC channels only: the run's session and
-`append`. The main process refuses a message on either unless the app's
-`isTrustedSender(event)` accepts its sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
+`append`. The main process refuses a message on either unless the app's `isTrustedSender(event)`
+accepts its sender. `trustOrigins` from `electron/main.ts` builds that check from exact origins:
 
 ```ts
 setupTrackingMain({ app, ipcMain, isTrustedSender: trustOrigins('app://main') });
@@ -59,20 +59,20 @@ prefix. Give origins only: an argument with a path other than `/`, a query, a ha
 throws. Pages loaded from `file:` have no origin to compare, so serve them from a custom
 protocol or write your own check.
 
-Every record must parse as a v1 record within the size limits in `RECORD_LIMITS`, exported
-from `core/track.ts`: the longest `name`, the most props, the longest prop key, the longest
-string prop value and the longest `user` label. The type checks cannot see lengths, so a record
-for a declared event, sent from type-checked code, is refused too when it is over a limit. A
-refused record is not written. The only sign of it is a call to `onError` in the main process,
-so pass an `onError` that logs where you will see it. The main process keeps only a record's `ts`, `name`,
-`props` and `user`: it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own
-session, and the writer stamps `seq`.
+Every record must parse as a v1 record within the size limits in `RECORD_LIMITS`, exported from
+`core/track.ts`: the longest `name`, the most props, the longest prop key, the longest string prop
+value and the longest `user` label. The type checks cannot see lengths, so a record for a declared
+event, sent from type-checked code, is refused too when it is over a limit. A refused record is not
+written. The only sign of it is a call to `onError` in the main process, so pass an `onError` that
+logs where you will see it. The main process keeps only a record's `ts`, `name`, `props` and `user`:
+it stamps `install`, `run`, `app`, `os`, `runtime` and `dev` from its own session, and the writer
+stamps `seq`.
 
-Listing, moving and exporting run files are not on IPC, and neither is the tracking setting.
-The [in-app controls](#in-app-controls) and any later uploader run in the main process and use
-the `writer` and `setting` that `setupTrackingMain` returns. `markSent` accepts only a batch id the writer itself lists in `finished()`, and moves
-that file from the log folder into `sent/`; the batch's `file` field is never used to find the
-file.
+Listing, moving and exporting run files are not on IPC, and neither is the tracking setting. The
+[in-app controls](#in-app-controls) and any later uploader run in the main process and use the
+`writer` and `setting` that `setupTrackingMain` returns. `markSent` accepts only a batch id the
+writer itself lists in `finished()`, and moves that file from the log folder into `sent/`; the
+batch's `file` field is never used to find the file.
 
 ## Tauri wiring
 
@@ -173,11 +173,12 @@ that made the call. Electron's check reads the calling frame's own URL, so it ca
 `<iframe>`; the Tauri check cannot. Any frame inside a trusted page can call the two commands,
 so do not load untrusted content in frames of the app's own pages.
 
-Pages from a remote (non-local) origin cannot call app commands at all unless a capability
-grants them with `remote`. Without an app manifest, Tauri lets every local window of the app call
-every command registered with `generate_handler!`. To limit which windows may call these two, list them in `src-tauri/build.rs`
-with `tauri_build::AppManifest::commands`, which generates an `allow-` and a `deny-` permission
-for each, and grant the `allow-` permissions in a capability file to the windows that track:
+Pages from a remote (non-local) origin cannot call app commands at all unless a capability grants
+them with `remote`. Without an app manifest, Tauri lets every local window of the app call every
+command registered with `generate_handler!`. To limit which windows may call these two, list them in
+`src-tauri/build.rs` with `tauri_build::AppManifest::commands`, which generates an `allow-` and a
+`deny-` permission for each, and grant the `allow-` permissions in a capability file to the windows
+that track:
 
 ```rust
 fn main() {
@@ -292,19 +293,25 @@ No output and exit code 0 mean the types hold.
 
 ## Testing the Rust writer
 
-The Rust templates that need no Tauri (every `tauri-rust/` file except `commands.rs`, `menu.rs`
-and `mod.rs`) have their own cargo test in `template-tests/tauri-writer`. It covers the same
-behaviours as the Electron writer's tests, plus record parsing, install ids, the origin check,
-`Tracking`, the tracking setting and the export and reveal logic of the controls. It runs outside `npm test`, so the repo's test suite needs no Rust toolchain.
-Run it from the repo root:
+The Rust templates that need no Tauri (every `tauri-rust/` file except `commands.rs`, `menu.rs` and
+`mod.rs`) have their own cargo test in `template-tests/tauri-writer`. It covers the same behaviours
+as the Electron writer's tests, plus record parsing, install ids, the origin check, `Tracking`, the
+tracking setting and the export and reveal logic of the controls. It runs outside `npm test`, so the
+repo's test suite needs no Rust toolchain. Run it from the repo root:
 
 ```sh
 cargo test --manifest-path skills/feature-tracking/template-tests/tauri-writer/Cargo.toml
 ```
 
+The tests that need a symbolic link or junction cannot run where the OS refuses to make one, such
+as Windows without the privilege for file links. libtest has no skip, so such a test passes having
+checked nothing, and prints a `SKIPPED <test>: ...` line to say so. Set `FT_REQUIRE_LINKS=1` to make
+it fail instead, on a machine that must run them all.
+
 `commands.rs` and `menu.rs` need the `tauri` crate, so the cargo test leaves them out. They were
-type-checked with `cargo check` against `tauri` 2.13.1, `uuid` 1.29.3, `tauri-plugin-dialog`
-2.9.0 and `tauri-plugin-opener` 2.7.3 when written; nothing in this repo checks them again. Building a Tauri app with it, as in [Tauri wiring](#tauri-wiring), does.
+type-checked with `cargo check` against `tauri` 2.13.1, `uuid` 1.29.3, `tauri-plugin-dialog` 2.9.0
+and `tauri-plugin-opener` 2.7.3 when written; nothing in this repo checks them again. Building a
+Tauri app with it, as in [Tauri wiring](#tauri-wiring), does.
 
 ## Shared run-file fixtures
 
