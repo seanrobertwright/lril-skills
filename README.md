@@ -290,6 +290,25 @@ Measures which features of your desktop app (Tauri or Electron) people actually 
 
 It reads JSONL run files and zip exports at any depth under `~/.feature-tracking/<app id>/inbox/` (or a folder you name), counts each record once however often it arrives, keeps the trailing 8 ISO weeks (or a window you set), counts each person once by their user label or install, leaves out records from dev builds, and writes a self-contained HTML report to `~/.feature-tracking/<app id>/reports/`. A short summary appears in chat. A malformed tracking plan or a bad argument stops the run with a message saying what to fix.
 
+**Examples:**
+
+```text
+# Set up (or upgrade) the logger in your Tauri or Electron app
+/feature-tracking setup
+Add usage tracking to this app, putting the files in src/telemetry
+
+# Instrument a feature, or rename / merge / split / retire one
+/feature-tracking instrument
+Add tracking to the search feature for the 0.6.0 release
+Rename the zen feature to calm
+Retire the print feature in 0.9.0
+
+# Analyse exported usage records
+/feature-tracking analyse
+Is anyone using search, and should I keep or cut export?
+Analyse myapp over the last 12 weeks using exports from ~/Shared/usage-exports
+```
+
 **Use it when:** you want to know which features of your app people actually use, and which to keep, improve or cut.
 
 ---
