@@ -286,7 +286,7 @@ Measures which features of your desktop app (Tauri or Electron) people actually 
 
 **instrument** adds a feature to the TypeScript tracking plan and puts typed `track()` calls into the code that implements it, for a new or an existing feature, and handles renames, merges, splits and retirement. An undeclared event or wrong props fail to compile, and the plan is checked before it is used.
 
-**analyse** reads the usage records people exported and reports, for each feature in the plan, its adoption, retention, frequency and completion against the bar for its tier, and a keep, improve or cut verdict. A verdict resting on borderline evidence is marked "leaning", and a feature with too few people or too little time gets "not enough data". Retired features are listed apart with their last measured numbers.
+**analyse** reads the usage records people exported and reports, for each feature in the plan, its adoption, retention, frequency and completion against the bar for its tier, and a keep, improve or cut verdict. A verdict resting on borderline evidence is marked "leaning", and a feature with too few people or too little time gets "not enough data". Retired features are listed apart with their lifetime numbers.
 
 It reads JSONL run files and zip exports at any depth under `~/.feature-tracking/<app id>/inbox/` (or a folder you name), counts each record once however often it arrives, keeps the trailing 8 ISO weeks (or a window you set), counts each person once by their user label or install, leaves out records from dev builds, and writes a self-contained HTML report to `~/.feature-tracking/<app id>/reports/`. A short summary appears in chat. A malformed tracking plan or a bad argument stops the run with a message saying what to fix.
 
