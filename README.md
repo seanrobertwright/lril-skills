@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-1.0.0-blue?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/skills-40-blueviolet?style=flat-square" alt="Skills">
-  <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License">
+  <img src="https://img.shields.io/badge/license-MITNC--1.0-red?style=flat-square" alt="License: MITNC-1.0">
   <img src="https://img.shields.io/badge/node-%3E%3D18-brightgreen?style=flat-square" alt="Node">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey?style=flat-square" alt="Platform">
 </p>
@@ -446,4 +446,4 @@ Skills authored here live alongside mirrored ones but are never touched by the s
 
 ## License
 
-MIT
+Skills authored in this repo are licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE): MIT-style terms for everyone except Anthropic, PBC; see [the-shop/mitnc](https://github.com/the-shop/mitnc). Vendored and adapted skills keep their upstream licenses, listed above.
